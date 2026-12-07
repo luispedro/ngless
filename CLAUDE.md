@@ -99,7 +99,10 @@ Domain subsystems (called from the interpreter):
 - `count.rs`, `gff.rs`, `select.rs` — feature counting, GFF parsing, SAM record filtering.
 - `reference.rs` — reference-database resolution / auto-download (tar + HTTP via `ureq`).
 - `parallel.rs` — in-process compute parallelism: the `--jobs`/`--threads` thread config and
-  `par_map_ordered` (order-preserving bounded parallel map). Note the `.ngl` `parallel` module
+  `par_map_ordered` (order-preserving bounded parallel map, in barrier waves) and
+  `par_for_each_ordered` (persistent worker pool, pipelined; used by `preprocess`, whose workers
+  also decode the raw FASTQ blocks). The binary uses mimalloc as the global allocator (`main.rs`):
+  glibc malloc's arena locks serialised the workers. Note the `.ngl` `parallel` module
   itself (`lock1`, `collect`) is implemented in `interpret.rs`/`modules.rs`/`transform.rs`.
 - `batch.rs` — the `batch` standard module: reads scheduler env vars (`LSB_JOBINDEX`,
   `SGE_TASK_ID`, `SLURM_CPUS_PER_TASK`, …) to expose job-array constants and override the thread count.

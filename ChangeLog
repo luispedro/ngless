@@ -1,5 +1,16 @@
 Unreleased
 
+	* `preprocess` is much faster when running multi-threaded (`-j`): on a
+	paired-end sample with `-j8`, wall time went from 1m46s to 13s. Reads are now
+	parsed on the worker threads (previously, a single thread parsed all of
+	them), work is handed to a persistent pool of workers instead of starting
+	threads in lock-step waves, and NGLess now uses the mimalloc memory
+	allocator (glibc's allocator serialised the threads, so most of the run
+	was spent in the kernel). The input QC statistics (which `preprocess`
+	collects when the reads were not otherwise used) are now computed in the
+	same pass instead of decompressing and reading every input file one more
+	time. gzip decompression now uses the faster zlib-rs backend. Output is
+	unchanged.
 	* Fixed SAM lines without optional fields (only the 11 mandatory columns):
 	their quality string was parsed as an optional field, so `as_reads()`
 	produced FASTQ records with empty qualities and writing them back as SAM

@@ -12,7 +12,7 @@ repository = "https://github.com/ngless-toolkit/ngless"
 [dependencies]
 bzip2 = "0.6.1"
 # Transparent gzip read/write for FASTQ (`.fq.gz`). bzip2/zstd support arrives later.
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 zstd = "0.13.3"
 # xz/lzma (`.xz`) transparent read/write, matching Haskell's XZCompression. The `static`
 # feature vendors and compiles liblzma from source instead of linking the system copy via
@@ -28,6 +28,8 @@ serde_json = "1"
 # `Utils.Network`/`ReferenceDatabases.hs`). gzip decompression reuses `flate2` above.
 ureq = "2"
 tar = "0.4"
+mimalloc = "0.1.52"
+memchr = "2"
 
 # Unix signal handling so an interrupted run (Ctrl+C / SIGTERM) still removes its lock and
 # temporary files (see `src/cleanup.rs`).

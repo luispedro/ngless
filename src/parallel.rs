@@ -113,6 +113,104 @@ where
     })
 }
 
+/// Apply `f` to each item of `items` on a pool of `n_threads` persistent workers, handing every
+/// result to `sink` **in input order**; stops at (and returns) the first `Err` from `sink`.
+///
+/// Unlike [`par_map_ordered`]'s wave/barrier model, this is a pipeline: the calling thread keeps
+/// pulling items from `items` (so the source must be cheap — e.g. cutting raw records into
+/// blocks — with the expensive work done in `f`) while the workers are busy, and results are
+/// reordered through a small buffer. At most `2 * n_threads` items are in flight at any time,
+/// which bounds memory. Workers are spawned once per call (not once per wave), and a slow item
+/// only delays the output of later items instead of idling every other worker.
+///
+/// With `n_threads == 1` it degrades to a plain serial loop on the calling thread. A panic in
+/// `f` is propagated to the caller.
+pub fn par_for_each_ordered<T, R, E, I, F, S>(
+    items: I,
+    n_threads: usize,
+    f: F,
+    mut sink: S,
+) -> Result<(), E>
+where
+    I: Iterator<Item = T>,
+    F: Fn(T) -> R + Sync,
+    S: FnMut(R) -> Result<(), E>,
+    T: Send,
+    R: Send,
+{
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+
+    let n = n_threads.max(1);
+    let mut items = items;
+    if n == 1 {
+        for t in items {
+            sink(f(t))?;
+        }
+        return Ok(());
+    }
+    let max_in_flight = 2 * n;
+    type Panic = Box<dyn std::any::Any + Send + 'static>;
+    let (job_tx, job_rx) = mpsc::sync_channel::<(usize, T)>(max_in_flight);
+    let job_rx = Mutex::new(job_rx);
+    let (res_tx, res_rx) = mpsc::channel::<(usize, Result<R, Panic>)>();
+    let (job_rx, f) = (&job_rx, &f);
+    // `move`: the closure owns `job_tx`, which is thus dropped when it returns (normally or early
+    // on a sink error), letting the workers drain and exit before the scope joins them.
+    std::thread::scope(move |s| {
+        for _ in 0..n {
+            let res_tx = res_tx.clone();
+            s.spawn(move || loop {
+                // The lock is held only while waiting for the next job, and jobs are coarse
+                // (blocks of thousands of records), so contention is negligible.
+                let job = job_rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                let Ok((i, t)) = job else { break };
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(t)));
+                if res_tx.send((i, r)).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(res_tx);
+
+        let mut pending: std::collections::BTreeMap<usize, R> = std::collections::BTreeMap::new();
+        let (mut next_in, mut next_out) = (0usize, 0usize);
+        let mut source_done = false;
+        loop {
+            while !source_done && next_in - next_out < max_in_flight {
+                match items.next() {
+                    Some(t) => {
+                        job_tx
+                            .send((next_in, t))
+                            .expect("par_for_each_ordered: workers exited early");
+                        next_in += 1;
+                    }
+                    None => source_done = true,
+                }
+            }
+            if next_out == next_in {
+                return Ok(());
+            }
+            let (i, r) = res_rx
+                .recv()
+                .expect("par_for_each_ordered: workers exited early");
+            match r {
+                Ok(r) => {
+                    pending.insert(i, r);
+                }
+                Err(p) => {
+                    drop(job_tx);
+                    std::panic::resume_unwind(p);
+                }
+            }
+            while let Some(r) = pending.remove(&next_out) {
+                next_out += 1;
+                sink(r)?;
+            }
+        }
+    })
+}
+
 /// Group a fallible stream into fixed-size blocks, the natural work unit for [`par_map_ordered`]
 /// (a single read is too small to amortise hand-off cost; a block of a few thousand is not).
 ///
@@ -223,5 +321,81 @@ mod tests {
     fn collect_result_short_circuits() {
         let ok: Result<Vec<i32>, i32> = par_map_ordered(0..100, 4, |x: i32| Ok(x)).collect();
         assert_eq!(ok.map(|v| v.len()), Ok(100));
+    }
+
+    #[test]
+    fn for_each_ordered_matches_serial() {
+        let serial: Vec<u64> = (0..1000u64).map(|x| x * x).collect();
+        for n in [1usize, 2, 3, 8, 16] {
+            let mut got = Vec::new();
+            let r: Result<(), ()> = par_for_each_ordered(
+                0..1000u64,
+                n,
+                |x| x * x,
+                |y| {
+                    got.push(y);
+                    Ok(())
+                },
+            );
+            assert!(r.is_ok());
+            assert_eq!(got, serial, "mismatch at n_threads={n}");
+        }
+    }
+
+    #[test]
+    fn for_each_ordered_uneven_work_keeps_order() {
+        // Early items are the slowest, so later ones finish first and must be held back.
+        let mut got = Vec::new();
+        let r: Result<(), ()> = par_for_each_ordered(
+            0..64u64,
+            8,
+            |x| {
+                std::thread::sleep(std::time::Duration::from_millis(64 - x));
+                x
+            },
+            |y| {
+                got.push(y);
+                Ok(())
+            },
+        );
+        assert!(r.is_ok());
+        assert_eq!(got, (0..64).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn for_each_ordered_stops_at_first_sink_error() {
+        for n in [1usize, 4] {
+            let mut seen = Vec::new();
+            let r = par_for_each_ordered(
+                0..1_000_000u64,
+                n,
+                |x| x,
+                |y| {
+                    if y == 10 {
+                        return Err(y);
+                    }
+                    seen.push(y);
+                    Ok(())
+                },
+            );
+            assert_eq!(r, Err(10));
+            assert_eq!(seen, (0..10).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "boom")]
+    fn for_each_ordered_propagates_worker_panic() {
+        let _: Result<(), ()> = par_for_each_ordered(
+            0..100u64,
+            4,
+            |x| {
+                if x == 37 {
+                    panic!("boom");
+                }
+                x
+            },
+            |_| Ok(()),
+        );
     }
 }

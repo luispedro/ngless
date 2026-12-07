@@ -754,6 +754,9 @@ struct PairBlockOut {
     a1: fastq::FastQStatsAcc,
     a2: fastq::FastQStatsAcc,
     as_: fastq::FastQStatsAcc,
+    /// Input-side QC of mate 1 / mate 2 (only filled when `__input_qc` is set).
+    i1: fastq::FastQStatsAcc,
+    i2: fastq::FastQStatsAcc,
 }
 
 /// One block's worth of preprocessed singleton output (the singles file only).
@@ -761,6 +764,8 @@ struct PairBlockOut {
 struct SingleBlockOut {
     ws: Vec<u8>,
     as_: fastq::FastQStatsAcc,
+    /// Input-side QC (only filled when `__input_qc` is set).
+    is: fastq::FastQStatsAcc,
 }
 
 struct Interpreter {
@@ -2851,19 +2856,6 @@ impl Interpreter {
         })
     }
 
-    /// Stream a FASTQ file with a known encoding and register its statistics under `label` (mirrors
-    /// the input-QC branch of `executePreprocess` under `__input_qc`). Used to compute the
-    /// per-input-file QC that `qcInPreprocess` deferred from load time.
-    fn qc_input_file(&self, fqf: &FastQFilePath) -> NgResult<()> {
-        let path = fqf.path.to_string_lossy();
-        let mut acc = fastq::FastQStatsAcc::new();
-        for r in fastq::fastq_records(crate::compression::open_read(&path)?, fqf.encoding) {
-            acc.update(&r?);
-        }
-        self.register_fq_stats_from(&path, &acc.finish(), fqf.encoding);
-        Ok(())
-    }
-
     /// Look up the cached number of sequences recorded for `fname` (mirrors `lookupNrSeqs`, which
     /// reads the `fqOutput` accumulator keyed by file name). `fastq`/`paired` register their inputs
     /// under the input path, so a `map` reading those directly finds a count; `None` otherwise.
@@ -3455,14 +3447,11 @@ impl Interpreter {
             inputs.push(b.clone());
         }
         inputs.extend(rs.singletons.iter().cloned());
-        // `__input_qc`: compute the per-input-file QC statistics that `qcInPreprocess` deferred from
-        // load time, registered (in mate.1, mate.2, singles order) *before* the output-slot stats
-        // below, matching the order the loader would have produced.
-        if input_qc {
-            for fqf in &inputs {
-                self.qc_input_file(fqf)?;
-            }
-        }
+        // `__input_qc`: the per-input-file QC statistics that `qcInPreprocess` deferred from load
+        // time are folded in the same streaming pass as the preprocessing itself (one accumulator
+        // per input file, below), rather than in a separate decompress-and-parse pass over every
+        // input. They are registered (in mate.1, mate.2, singles order) *before* the output-slot
+        // stats, matching the order the loader would have produced.
         let outenc = output_encoding(&inputs);
         let var = &block.variable.0;
 
@@ -3488,101 +3477,187 @@ impl Interpreter {
             fastq::FastQStatsAcc::new(),
         );
 
-        // The per-read block work (decode is already done; here it is the user block + re-encode)
-        // is run in parallel over fixed-size record blocks via `par_map_ordered`, which preserves
-        // input order. Each worker encodes its block into local byte buffers and local QC
-        // accumulators; the serial consumer then writes those bytes (in order) and merges the
-        // accumulators — so the output is byte-identical at any `--jobs` count. With `--jobs 1`
-        // this degrades to a serial map, matching the previous one-read-at-a-time behaviour.
+        // The per-read work — decoding the FASTQ records, running the user block, re-encoding the
+        // survivors and accumulating QC statistics — is run in parallel over blocks of `BLOCK`
+        // records via `par_for_each_ordered`, which hands the results back in input order. This
+        // thread only cuts the (already decompressed, see `open_read`) input into raw blocks of
+        // lines, which is cheap, so it keeps the workers fed. Each worker encodes its block into
+        // local byte buffers and local QC accumulators; the sink then writes those bytes (in order)
+        // and merges the accumulators — so the output is byte-identical at any `--jobs` count.
+        // With `--jobs 1` this degrades to a serial loop.
         let n_threads = crate::parallel::n_threads();
         const BLOCK: usize = 4096;
 
-        // Pairs: stream both mates in lockstep (`zip` stops at the shorter mate, reproducing the
-        // previous semantics) across every pair-file, then chunk and process in parallel.
-        let mut pair_iters = Vec::new();
-        for (f1, f2) in &rs.pairs {
-            let it1 = fastq::fastq_records(
-                crate::compression::open_read(&f1.path.to_string_lossy())?,
-                f1.encoding,
-            );
-            let it2 = fastq::fastq_records(
-                crate::compression::open_read(&f2.path.to_string_lossy())?,
-                f2.encoding,
-            );
-            pair_iters.push(it1.zip(it2).map(|(a, b)| a.and_then(|x| b.map(|y| (x, y)))));
-        }
-        let pair_records = pair_iters.into_iter().flatten();
-        let process_pairs =
-            |chunk: NgResult<Vec<(ShortRead, ShortRead)>>| -> NgResult<PairBlockOut> {
-                let chunk = chunk?;
-                let mut out = PairBlockOut::default();
-                for (r1, r2) in chunk {
-                    let o1 = self.run_block_on_read(var, r1, block)?;
-                    let o2 = self.run_block_on_read(var, r2, block)?;
-                    match (o1, o2) {
-                        (Some(a), Some(b)) => {
-                            out.w1
-                                .extend_from_slice(fastq::fq_encode(outenc, &a).as_bytes());
-                            out.a1.update(&a);
-                            out.w2
-                                .extend_from_slice(fastq::fq_encode(outenc, &b).as_bytes());
-                            out.a2.update(&b);
-                        }
-                        (Some(r), None) | (None, Some(r)) => {
-                            if keep_singles {
-                                out.ws
-                                    .extend_from_slice(fastq::fq_encode(outenc, &r).as_bytes());
-                                out.as_.update(&r);
+        // Pairs: stream both mates in lockstep, block by block. Processing stops at the shorter
+        // mate (`zip` semantics: once mate 1 runs out, mate 2 is not read further); with input QC
+        // on, the longer mate's leftover records are still decoded so that its input statistics
+        // cover the whole file (as a standalone QC pass would).
+        let process_pairs = |chunk: NgResult<(
+            fastq::RawFastqChunk,
+            FastQEncoding,
+            fastq::RawFastqChunk,
+            FastQEncoding,
+        )>|
+         -> NgResult<PairBlockOut> {
+            let (c1, enc1, c2, enc2) = chunk?;
+            let mut out = PairBlockOut::default();
+            let mut recs1 = c1.records(enc1);
+            let mut recs2 = c2.records(enc2);
+            loop {
+                let r1 = match recs1.next() {
+                    Some(r) => r?,
+                    None => {
+                        if input_qc {
+                            for r in recs2 {
+                                out.i2.update(&r?);
                             }
                         }
-                        (None, None) => {}
+                        break;
                     }
+                };
+                let r2 = match recs2.next() {
+                    Some(r) => r?,
+                    None => {
+                        if input_qc {
+                            out.i1.update(&r1);
+                            for r in recs1 {
+                                out.i1.update(&r?);
+                            }
+                        }
+                        break;
+                    }
+                };
+                if input_qc {
+                    out.i1.update(&r1);
+                    out.i2.update(&r2);
                 }
-                Ok(out)
-            };
-        for out in crate::parallel::par_map_ordered(
-            crate::parallel::chunked(pair_records, BLOCK),
-            n_threads,
-            process_pairs,
-        ) {
-            let out = out?;
-            w1.write_chunk(&out.w1)?;
-            w2.write_chunk(&out.w2)?;
-            ws.write_chunk(&out.ws)?;
-            a1.merge(&out.a1);
-            a2.merge(&out.a2);
-            as_.merge(&out.as_);
-        }
-
-        // Singletons: appended to the singles output after the pair-derived singles, in order.
-        let mut single_iters = Vec::new();
-        for fqf in &rs.singletons {
-            single_iters.push(fastq::fastq_records(
-                crate::compression::open_read(&fqf.path.to_string_lossy())?,
-                fqf.encoding,
-            ));
-        }
-        let single_records = single_iters.into_iter().flatten();
-        let process_singles = |chunk: NgResult<Vec<ShortRead>>| -> NgResult<SingleBlockOut> {
-            let chunk = chunk?;
-            let mut out = SingleBlockOut::default();
-            for r in chunk {
-                if let Some(sr) = self.run_block_on_read(var, r, block)? {
-                    out.ws
-                        .extend_from_slice(fastq::fq_encode(outenc, &sr).as_bytes());
-                    out.as_.update(&sr);
+                let o1 = self.run_block_on_read(var, r1, block)?;
+                let o2 = self.run_block_on_read(var, r2, block)?;
+                match (o1, o2) {
+                    (Some(a), Some(b)) => {
+                        fastq::fq_encode_into(outenc, &a, &mut out.w1);
+                        out.a1.update(&a);
+                        fastq::fq_encode_into(outenc, &b, &mut out.w2);
+                        out.a2.update(&b);
+                    }
+                    (Some(r), None) | (None, Some(r)) => {
+                        if keep_singles {
+                            fastq::fq_encode_into(outenc, &r, &mut out.ws);
+                            out.as_.update(&r);
+                        }
+                    }
+                    (None, None) => {}
                 }
             }
             Ok(out)
         };
-        for out in crate::parallel::par_map_ordered(
-            crate::parallel::chunked(single_records, BLOCK),
-            n_threads,
-            process_singles,
-        ) {
-            let out = out?;
-            ws.write_chunk(&out.ws)?;
-            as_.merge(&out.as_);
+        // Input QC accumulators, one per input file, in `inputs` order (mate.1, mate.2 per pair,
+        // then singles).
+        let mut input_accs: Vec<fastq::FastQStatsAcc> = Vec::new();
+        for (f1, f2) in &rs.pairs {
+            let (enc1, enc2) = (f1.encoding, f2.encoding);
+            let mut chunks1 = fastq::raw_fastq_chunks(
+                crate::compression::open_read(&f1.path.to_string_lossy())?,
+                BLOCK,
+            );
+            let mut chunks2 = fastq::raw_fastq_chunks(
+                crate::compression::open_read(&f2.path.to_string_lossy())?,
+                BLOCK,
+            );
+            let mut done = false;
+            let pair_chunks = std::iter::from_fn(move || {
+                if done {
+                    return None;
+                }
+                let c1 = match chunks1.next() {
+                    Some(Ok(c)) => c,
+                    Some(Err(e)) => {
+                        done = true;
+                        return Some(Err(e));
+                    }
+                    // Mate 1 exhausted: without input QC, mate 2 is not read any further.
+                    None if !input_qc => return None,
+                    None => Default::default(),
+                };
+                let c2 = match chunks2.next() {
+                    Some(Ok(c)) => c,
+                    Some(Err(e)) => {
+                        done = true;
+                        return Some(Err(e));
+                    }
+                    None => Default::default(),
+                };
+                if c1.n_lines() == 0 && c2.n_lines() == 0 {
+                    return None;
+                }
+                // Every block but the last of a file is exactly `4 * BLOCK` lines, so blocks stay
+                // aligned record-for-record. Once the mates' blocks differ, one file has ended:
+                // without input QC there is nothing more to pair up.
+                if !input_qc && c1.n_lines() != c2.n_lines() {
+                    done = true;
+                }
+                Some(Ok((c1, enc1, c2, enc2)))
+            });
+            let (mut i1, mut i2) = (fastq::FastQStatsAcc::new(), fastq::FastQStatsAcc::new());
+            crate::parallel::par_for_each_ordered(
+                pair_chunks,
+                n_threads,
+                process_pairs,
+                |out: NgResult<PairBlockOut>| -> NgResult<()> {
+                    let out = out?;
+                    w1.write_chunk(&out.w1)?;
+                    w2.write_chunk(&out.w2)?;
+                    ws.write_chunk(&out.ws)?;
+                    a1.merge(&out.a1);
+                    a2.merge(&out.a2);
+                    as_.merge(&out.as_);
+                    i1.merge(&out.i1);
+                    i2.merge(&out.i2);
+                    Ok(())
+                },
+            )?;
+            input_accs.push(i1);
+            input_accs.push(i2);
+        }
+
+        // Singletons: appended to the singles output after the pair-derived singles, in order.
+        let process_singles =
+            |chunk: NgResult<(fastq::RawFastqChunk, FastQEncoding)>| -> NgResult<SingleBlockOut> {
+                let (chunk, enc) = chunk?;
+                let mut out = SingleBlockOut::default();
+                for r in chunk.records(enc) {
+                    let r = r?;
+                    if input_qc {
+                        out.is.update(&r);
+                    }
+                    if let Some(sr) = self.run_block_on_read(var, r, block)? {
+                        fastq::fq_encode_into(outenc, &sr, &mut out.ws);
+                        out.as_.update(&sr);
+                    }
+                }
+                Ok(out)
+            };
+        for fqf in &rs.singletons {
+            let enc = fqf.encoding;
+            let single_chunks = fastq::raw_fastq_chunks(
+                crate::compression::open_read(&fqf.path.to_string_lossy())?,
+                BLOCK,
+            )
+            .map(move |c| c.map(|c| (c, enc)));
+            let mut is = fastq::FastQStatsAcc::new();
+            crate::parallel::par_for_each_ordered(
+                single_chunks,
+                n_threads,
+                process_singles,
+                |out: NgResult<SingleBlockOut>| -> NgResult<()> {
+                    let out = out?;
+                    ws.write_chunk(&out.ws)?;
+                    as_.merge(&out.as_);
+                    is.merge(&out.is);
+                    Ok(())
+                },
+            )?;
+            input_accs.push(is);
         }
         w1.finish()?;
         w2.finish()?;
@@ -3590,6 +3665,15 @@ impl Interpreter {
 
         // Register QC statistics for all three output slots, as executePreprocess does (before
         // deciding the result shape), labelled with the preprocess statement's line number.
+        if input_qc {
+            for (fqf, acc) in inputs.iter().zip(&input_accs) {
+                self.register_fq_stats_from(
+                    &fqf.path.to_string_lossy(),
+                    &acc.finish(),
+                    fqf.encoding,
+                );
+            }
+        }
         let lno = self.cur_lno.load(Ordering::Relaxed);
         self.register_fq_stats_from(&format!("preproc.lno{lno}.pairs.1"), &a1.finish(), outenc);
         self.register_fq_stats_from(&format!("preproc.lno{lno}.pairs.2"), &a2.finish(), outenc);

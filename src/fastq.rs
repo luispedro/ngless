@@ -94,11 +94,26 @@ fn accumulate_qualities(qual_counts: &mut QualCounts, qualities: &[i8]) {
     if qual_counts.len() < qualities.len() {
         qual_counts.resize(qualities.len(), [0; QUAL_HIST_WIDTH]);
     }
-    for (i, &q) in qualities.iter().enumerate() {
+    for (hist, &q) in qual_counts.iter_mut().zip(qualities) {
         let idx = (q as i64 - MIN_QUALITY_VALUE) as usize;
-        qual_counts[i][idx] += 1;
+        hist[idx] += 1;
     }
 }
+
+/// Base class used by [`FastQStatsAcc::update`]: 0..=3 for `a`/`c`/`g`/`t` (either case), 4 for
+/// anything else.
+static BASE_CLASS: [u8; 256] = {
+    let mut t = [4u8; 256];
+    t[b'a' as usize] = 0;
+    t[b'A' as usize] = 0;
+    t[b'c' as usize] = 1;
+    t[b'C' as usize] = 1;
+    t[b'g' as usize] = 2;
+    t[b'G' as usize] = 2;
+    t[b't' as usize] = 3;
+    t[b'T' as usize] = 3;
+    t
+};
 
 /// Per-position `(mean, median, lower_quartile, upper_quartile)` quality, a faithful port of
 /// `qualityPercentiles`. Each output is offset by `MIN_QUALITY_VALUE`, matching Haskell.
@@ -248,6 +263,28 @@ pub fn fq_encode(enc: FastQEncoding, sr: &ShortRead) -> String {
     format!("{}\n{}\n+\n{}\n", sr.header, sr.sequence, quals)
 }
 
+/// Append the FASTQ encoding of `sr` to `out`; byte-identical to [`fq_encode`] but without the
+/// intermediate allocations (used on the hot path of `preprocess`).
+pub fn fq_encode_into(enc: FastQEncoding, sr: &ShortRead, out: &mut Vec<u8>) {
+    let offset = enc.offset();
+    out.reserve(sr.header.len() + sr.sequence.len() + sr.qualities.len() + 4);
+    out.extend_from_slice(sr.header.as_bytes());
+    out.push(b'\n');
+    out.extend_from_slice(sr.sequence.as_bytes());
+    out.extend_from_slice(b"\n+\n");
+    for &q in &sr.qualities {
+        let b = (q as i32 + offset) as u8;
+        if b.is_ascii() {
+            out.push(b);
+        } else {
+            // `fq_encode` goes through `char`, so a non-ASCII value becomes its UTF-8 encoding.
+            let mut buf = [0u8; 4];
+            out.extend_from_slice((b as char).encode_utf8(&mut buf).as_bytes());
+        }
+    }
+    out.push(b'\n');
+}
+
 /// Decode FASTQ text into reads (mirrors `fqDecodeVector`/`fqDecodeC`).
 pub fn fq_decode(enc: FastQEncoding, text: &str) -> NgResult<Vec<ShortRead>> {
     let offset = enc.offset();
@@ -363,6 +400,160 @@ impl<R: BufRead> Iterator for FastqReader<R> {
     }
 }
 
+/// A block of up to `n` consecutive raw (undecoded) FASTQ lines, as cut by [`RawFastqChunks`].
+///
+/// Splitting the input into raw blocks is cheap (a newline scan, no per-line allocation), so it can
+/// run on a single thread while the expensive part — decoding the records with
+/// [`RawFastqChunk::records`] — is done in parallel on worker threads.
+#[derive(Debug, Default)]
+pub struct RawFastqChunk {
+    data: Vec<u8>,
+    n_lines: usize,
+}
+
+impl RawFastqChunk {
+    /// Number of lines in the block (a multiple of 4 except, possibly, for the last block).
+    pub fn n_lines(&self) -> usize {
+        self.n_lines
+    }
+
+    /// Lazily decode the records of this block. Validation mirrors [`FastqReader`] exactly (same
+    /// errors, in the same order): each line must be UTF-8, a trailing partial record yields the
+    /// "not a multiple of 4" error and a sequence/quality length mismatch the usual error.
+    pub fn records(&self, enc: FastQEncoding) -> RawFastqRecords<'_> {
+        RawFastqRecords {
+            data: &self.data,
+            lines_left: self.n_lines,
+            offset: enc.offset(),
+        }
+    }
+}
+
+/// Cuts a FASTQ stream into [`RawFastqChunk`]s of `records_per_chunk` records (`4 *
+/// records_per_chunk` lines; the final chunk may be shorter). I/O errors are reported with the
+/// same message as [`FastqReader`]; all record-level validation is deferred to
+/// [`RawFastqChunk::records`].
+pub struct RawFastqChunks<R: BufRead> {
+    reader: R,
+    lines_per_chunk: usize,
+    capacity_hint: usize,
+    done: bool,
+}
+
+pub fn raw_fastq_chunks<R: BufRead>(reader: R, records_per_chunk: usize) -> RawFastqChunks<R> {
+    RawFastqChunks {
+        reader,
+        lines_per_chunk: 4 * records_per_chunk.max(1),
+        capacity_hint: 0,
+        done: false,
+    }
+}
+
+impl<R: BufRead> Iterator for RawFastqChunks<R> {
+    type Item = NgResult<RawFastqChunk>;
+
+    fn next(&mut self) -> Option<NgResult<RawFastqChunk>> {
+        if self.done {
+            return None;
+        }
+        let mut data = Vec::with_capacity(self.capacity_hint);
+        let mut n_lines = 0;
+        while n_lines < self.lines_per_chunk {
+            match self.reader.read_until(b'\n', &mut data) {
+                Ok(0) => {
+                    self.done = true;
+                    break;
+                }
+                Ok(_) => n_lines += 1,
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(NgError::new(
+                        NgErrorType::DataError,
+                        format!("Could not read FastQ input: {e}"),
+                    )));
+                }
+            }
+        }
+        if n_lines == 0 {
+            return None;
+        }
+        // Blocks are of similar size, so size the next buffer like this one (plus some slack) to
+        // avoid regrowing it line by line.
+        self.capacity_hint = data.len() + data.len() / 8;
+        Some(Ok(RawFastqChunk { data, n_lines }))
+    }
+}
+
+/// Iterator over the records of a [`RawFastqChunk`] (see [`RawFastqChunk::records`]).
+pub struct RawFastqRecords<'a> {
+    data: &'a [u8],
+    lines_left: usize,
+    offset: i32,
+}
+
+impl<'a> RawFastqRecords<'a> {
+    /// Next line (without its `\n` / `\r\n` terminator), validated as UTF-8 like `read_line`.
+    fn line(&mut self) -> NgResult<&'a str> {
+        let data = self.data;
+        let (mut line, rest) = match memchr::memchr(b'\n', data) {
+            Some(i) => (&data[..i], &data[i + 1..]),
+            None => (data, &data[data.len()..]),
+        };
+        self.data = rest;
+        self.lines_left -= 1;
+        if let [head @ .., b'\r'] = line {
+            line = head;
+        }
+        std::str::from_utf8(line).map_err(|_| {
+            NgError::new(
+                NgErrorType::DataError,
+                "Could not read FastQ input: stream did not contain valid UTF-8",
+            )
+        })
+    }
+}
+
+impl Iterator for RawFastqRecords<'_> {
+    type Item = NgResult<ShortRead>;
+
+    fn next(&mut self) -> Option<NgResult<ShortRead>> {
+        if self.lines_left == 0 {
+            return None;
+        }
+        let complete = self.lines_left >= 4;
+        let mut lines = [""; 4];
+        for slot in lines.iter_mut().take(self.lines_left.min(4)) {
+            match self.line() {
+                Ok(l) => *slot = l,
+                Err(e) => {
+                    self.lines_left = 0;
+                    return Some(Err(e));
+                }
+            }
+        }
+        if !complete {
+            self.lines_left = 0;
+            return Some(Err(NgError::new(
+                NgErrorType::DataError,
+                "Number of input lines in FastQ file is not a multiple of 4",
+            )));
+        }
+        let [header, rseq, _plus, rqs] = lines;
+        if rseq.len() != rqs.len() {
+            self.lines_left = 0;
+            return Some(Err(NgError::new(
+                NgErrorType::DataError,
+                "Length of quality line is not the same as sequence",
+            )));
+        }
+        let qualities = rqs
+            .bytes()
+            .map(|b| (b as i32 - self.offset) as i8)
+            .collect();
+        Some(Ok(ShortRead::new(header, rseq, qualities)))
+    }
+}
+
 /// Incremental version of [`stats_from_reads`]: fold reads one at a time so QC statistics can
 /// be collected during a single streaming pass. The reads are already decoded with the file's
 /// detected encoding, so the per-position quality histograms (`qual_counts`) match Haskell's
@@ -412,15 +603,17 @@ impl FastQStatsAcc {
         self.min_len = self.min_len.min(len);
         self.max_len = self.max_len.max(len);
         self.n_seq += 1;
+        // Table lookup instead of a `match`: bases come in effectively random order, so a branch
+        // per base is mispredicted constantly (this is on the per-read hot path of `preprocess`).
+        let mut counts = [0i64; 5];
         for &b in sr.sequence.as_bytes() {
-            match b.to_ascii_lowercase() {
-                b'a' => self.a += 1,
-                b'c' => self.c += 1,
-                b'g' => self.g += 1,
-                b't' => self.t += 1,
-                _ => self.o += 1,
-            }
+            counts[BASE_CLASS[b as usize] as usize] += 1;
         }
+        self.a += counts[0];
+        self.c += counts[1];
+        self.g += counts[2];
+        self.t += counts[3];
+        self.o += counts[4];
         accumulate_qualities(&mut self.qual_counts, &sr.qualities);
     }
 
@@ -1034,5 +1227,106 @@ mod tests {
 
         // Empty input has no per-position statistics.
         assert!(stats_from_reads(&[]).qual_percentiles.is_empty());
+    }
+
+    /// Decode `text` both with the streaming [`FastqReader`] and through [`RawFastqChunks`] +
+    /// [`RawFastqChunk::records`] (at several block sizes), returning each as a list of
+    /// `Ok(read)`/`Err(message)` up to and including the first error.
+    fn decode_both_ways(
+        text: &[u8],
+        block: usize,
+    ) -> (
+        Vec<Result<ShortRead, String>>,
+        Vec<Result<ShortRead, String>>,
+    ) {
+        fn upto_err(
+            it: impl Iterator<Item = NgResult<ShortRead>>,
+        ) -> Vec<Result<ShortRead, String>> {
+            let mut out = Vec::new();
+            for r in it {
+                let is_err = r.is_err();
+                out.push(r.map_err(|e| e.message));
+                if is_err {
+                    break;
+                }
+            }
+            out
+        }
+        let enc = FastQEncoding::Sanger;
+        let streaming = upto_err(fastq_records(text, enc));
+        let mut chunked = Vec::new();
+        'outer: for chunk in raw_fastq_chunks(text, block) {
+            let chunk = match chunk {
+                Ok(c) => c,
+                Err(e) => {
+                    chunked.push(Err(e.message));
+                    break;
+                }
+            };
+            for r in upto_err(chunk.records(enc)) {
+                let is_err = r.is_err();
+                chunked.push(r);
+                if is_err {
+                    break 'outer;
+                }
+            }
+        }
+        (streaming, chunked)
+    }
+
+    #[test]
+    fn raw_chunks_decode_like_streaming_reader() {
+        let cases: Vec<&[u8]> = vec![
+            b"",
+            b"@r1\nACGT\n+\nIIII\n",
+            b"@r1\nACGT\n+\nIIII", // no trailing newline
+            b"@r1\r\nACGT\r\n+\r\nIIII\r\n@r2\nAC\n+\n#I\n", // CRLF + LF
+            b"@r1\nACGT\n+\nIIII\n@r2\nAC\n+\n#I\n@r3\nGGG\n+\n!!!\n",
+            b"@r1\nACGT\n+\nIIII\n@r2\nAC\n", // trailing partial record
+            b"@r1\nACGT\n+\nIII\n@r2\nAC\n+\n#I\n", // length mismatch
+            b"@r1\nACGT\n+\nIIII\n@r\xff\nAC\n+\n#I\n", // invalid UTF-8
+            b"@r1\nACGT\n+\nIIII\n@r\xff\n",  // invalid UTF-8 in partial record
+            b"@r1\n\n+\n\n",                  // empty read
+        ];
+        for text in cases {
+            for block in [1, 2, 3, 4096] {
+                let (streaming, chunked) = decode_both_ways(text, block);
+                assert_eq!(
+                    streaming,
+                    chunked,
+                    "input {:?}, block {block}",
+                    String::from_utf8_lossy(text)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn raw_chunks_have_fixed_line_counts() {
+        let mut text = Vec::new();
+        for i in 0..10 {
+            text.extend_from_slice(format!("@r{i}\nACGT\n+\nIIII\n").as_bytes());
+        }
+        let n: Vec<usize> = raw_fastq_chunks(&text[..], 4)
+            .map(|c| c.unwrap().n_lines())
+            .collect();
+        assert_eq!(n, vec![16, 16, 8]);
+    }
+
+    #[test]
+    fn fq_encode_into_matches_fq_encode() {
+        let reads = vec![
+            ShortRead::new("@x", "acttg", vec![35, 16, 34, 34, 24]),
+            ShortRead::new("@y", "", vec![]),
+            // Out-of-ASCII-range values go through `char` in `fq_encode`.
+            ShortRead::new("@z", "ACG", vec![100, 120, -2]),
+        ];
+        for enc in [FastQEncoding::Sanger, FastQEncoding::Solexa] {
+            for r in &reads {
+                let mut out = Vec::new();
+                fq_encode_into(enc, r, &mut out);
+                assert_eq!(out, fq_encode(enc, r).into_bytes());
+            }
+        }
     }
 }
