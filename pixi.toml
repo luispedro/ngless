@@ -12,7 +12,7 @@ preview = ["pixi-build"]
 # For "normal" versions such as this one, the version matches Cargo.toml. It only
 # needs to differ for pre-releases, because of different conventions between Cargo
 # and conda (-beta vs .beta).
-version = "1.6.1"
+version = "1.6.2"
 
 [package.build]
 backend = { name = "pixi-build-rust", version = "*" }

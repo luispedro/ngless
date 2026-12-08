@@ -1,4 +1,4 @@
-NGLess v1.6.1 (C) NGLess authors
+NGLess v1.6.2 (C) NGLess authors
 https://ngless.readthedocs.io
 
 When publishing results from this script, please cite the following references:

@@ -1,4 +1,15 @@
-Unreleased
+Version 1.6.2 2026-12-08 by luispedro
+
+	Performance release: multi-threaded runs (`-j`) of `preprocess`, `select`,
+	and `count` are much faster. The speed-ups do not change the output, and
+	scripts do not need to be changed. Also includes a few bug fixes.
+
+	Note that the output changes for SAM files whose lines have only the 11
+	mandatory columns (no optional fields): their qualities are now read
+	correctly (see below). Previously, `as_reads()` lost them and `select`
+	wrote malformed SAM lines (an empty QUAL column followed by the qualities).
+	SAM files produced by mappers always include optional fields and are not
+	affected.
 
 	* `preprocess` is much faster when running multi-threaded (`-j`): on a
 	paired-end sample with `-j8`, wall time went from 1m46s to 13s. Reads are now

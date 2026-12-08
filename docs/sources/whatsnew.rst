@@ -2,18 +2,52 @@
 What's New (History)
 ====================
 
-Unreleased
-----------
+Version 1.6.2
+-------------
 
-* SAM files whose lines have no optional fields (only the 11 mandatory columns)
-  are now handled correctly: their qualities were lost (``as_reads()`` produced
-  empty quality lines). Output from mappers was not affected.
+*Released on December 8 2026*
+
+Performance release. Upgrading from 1.6.1 is recommended; scripts do not need
+to be changed.
+
+**Performance:** multi-threaded runs (``ngless -j N``) are much faster. The
+output does not change: it is the same at any thread count, and the same as
+in 1.6.1.
+
+* ``preprocess``: on a paired-end sample with ``-j8``, wall time went from
+  1m46s to 13s. The reads are now parsed on the worker threads (previously, a
+  single thread parsed all of them), and NGLess now uses the mimalloc memory
+  allocator (with the system allocator, the threads spent most of their time
+  waiting on each other). The input QC statistics are now collected in the same
+  pass, instead of reading every input file one more time. gzip decompression
+  is also faster.
+* ``select`` and ``count``: the SAM/BAM records are now parsed on the worker
+  threads. On an 8M-record BAM file with ``-j8``, ``select`` went from 8.9s to
+  3.8s and ``count`` from about 1 minute to 43s (most of the remaining time is
+  spent loading the GFF annotation, which is not yet parallelised).
+* ``select ... using |mr|:`` (the block form of ``select``), which used to run
+  on a single thread, now runs in parallel: 33s to 8.8s on the same file.
+* Intermediate files are compressed with multi-threaded zstd.
+
+**Note on 11-column SAM files:** the output changes for SAM files whose lines
+have only the 11 mandatory columns (no optional fields). Their qualities were
+read as if they were an optional field, so ``as_reads()`` produced reads with
+empty qualities, and ``select`` wrote the lines back with an empty ``QUAL``
+column followed by the qualities (which is not valid SAM). Such lines are now
+read correctly and written back unchanged. SAM files produced by mappers always
+include optional fields, so they are not affected.
+
+**Fixes and improvements:**
 * ``ngless -p`` now prints plain values (e.g., ``ngless -pe '1 + 2'`` prints
   ``3``), and ``write()`` accepts plain values when writing to ``STDOUT``.
 * User configuration files now take precedence over ``/etc/ngless.conf`` (see
   `configuration <configuration.html>`__).
 * ``--export-cwl`` once again generates the inputs of the CWL tool from the
   script's use of ``ARGV``.
+* The documentation was brought up to date with the current version
+  (configuration, reference installation, tutorials, function reference).
+
+For the complete list, see the ``ChangeLog``.
 
 Version 1.6.1
 -------------

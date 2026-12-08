@@ -154,7 +154,7 @@ external tools on `$PATH`; `pixi run --environment default` provides the pinned 
 - [Frequently Asked Questions (FAQ)](https://ngless.readthedocs.io/en/latest/faq.html)
 - [ngless mailing list](https://groups.google.com/forum/#!forum/ngless)
 - [What's new log](https://ngless.readthedocs.io/en/latest/whatsnew.html)
-- [NGless 1.6.1 Release Documentation](https://ngless.readthedocs.io/en/latest/whatsnew.html#version-1-6-1)
+- [NGless 1.6.2 Release Documentation](https://ngless.readthedocs.io/en/latest/whatsnew.html#version-1-6-2)
 
 ## Authors
 

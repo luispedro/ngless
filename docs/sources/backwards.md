@@ -18,6 +18,12 @@ declare `ngless "1.6"` to run.
   they had no relative precedence and grouped to the right, so `2 * 3 + 1` was
   8 (it is now 7). The binary subtraction operator (`-`) was also added in
   1.6.1.
+- SAM lines with only the 11 mandatory columns (no optional fields) keep their
+  qualities (since NGLess 1.6.2). Before, the qualities were read as an
+  optional field, so `as_reads()` produced reads with empty qualities and
+  `select` wrote such lines back with an empty `QUAL` column followed by the
+  qualities. SAM files produced by mappers always include optional fields and
+  are not affected.
 - The deprecated `strand` argument to `count()` was removed (use `sense`).
 - `import "motus"` and `import "soap"` are rejected (use the [external mOTUs
   module](motus3.md) with `local import`).

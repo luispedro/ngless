@@ -16,8 +16,8 @@ authors:
   given-names: Ana Teresa
 - family-names: Bork
   given-names: Peer
-version: 1.6.1
-date-released: '2026-09-18'
+version: 1.6.2
+date-released: '2026-12-08'
 license: MIT
 repository-code: https://github.com/ngless-toolkit/ngless
 url: https://ngless.readthedocs.io

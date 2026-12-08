@@ -17,7 +17,7 @@ are **stale** — they still describe features as "deferred to a later milestone
 even where the Rust code fully implements them. Do not trust those; treat the Rust code as the
 full implementation. `rust-migration.md` is the most
 accurate status doc (all 111 functional tests pass against the Rust binary). Current crate
-version is `1.6.1` (see `Cargo.toml`), released 18 September 2026 (1.6.0, released 4 August
+version is `1.6.2` (see `Cargo.toml`), released 8 December 2026 (1.6.0, released 4 August
 2026, was the first stable release of the 1.6 series).
 
 ## Build & test
