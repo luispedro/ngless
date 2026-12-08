@@ -11,6 +11,15 @@ Unreleased
 	same pass instead of decompressing and reading every input file one more
 	time. gzip decompression now uses the faster zlib-rs backend. Output is
 	unchanged.
+	* `select` and `count` are faster when running multi-threaded (`-j`): the
+	SAM/BAM records are now parsed on the worker threads (previously, a single
+	thread parsed all of them) using the same persistent worker pool as
+	`preprocess`. The block form of `select` (`select(...) using |mr|: ...`),
+	which previously ran on a single thread, now runs in parallel as well. On an
+	8M-record BAM file with `-j8`: `select` 8.9s -> 3.8s, block `select` 33s ->
+	8.8s, `count` 54-63s -> 43s (of which ~25s is loading the GFF annotation,
+	which is not parallelised). Intermediate files are now compressed with
+	multi-threaded zstd (this also speeds up `preprocess`). Output is unchanged.
 	* Fixed SAM lines without optional fields (only the 11 mandatory columns):
 	their quality string was parsed as an optional field, so `as_reads()`
 	produced FASTQ records with empty qualities and writing them back as SAM

@@ -13,7 +13,7 @@ repository = "https://github.com/ngless-toolkit/ngless"
 bzip2 = "0.6.1"
 # Transparent gzip read/write for FASTQ (`.fq.gz`). bzip2/zstd support arrives later.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-zstd = "0.13.3"
+zstd = { version = "0.13.3", features = ["zstdmt"] }
 # xz/lzma (`.xz`) transparent read/write, matching Haskell's XZCompression. The `static`
 # feature vendors and compiles liblzma from source instead of linking the system copy via
 # pkg-config; the latter injects `-L /usr/lib/x86_64-linux-gnu` into the link line, which

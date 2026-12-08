@@ -308,23 +308,48 @@ pub fn perform_count<I>(
 where
     I: IntoIterator<Item = NgResult<Vec<SamLine>>>,
 {
+    perform_count_blocks(
+        crate::parallel::chunked(groups.into_iter(), 1024),
+        Ok,
+        sq_header,
+        sample_name,
+        opts,
+    )
+}
+
+/// [`perform_count`] over blocks of read groups: `decode` turns one block into its read groups
+/// (in order) and runs on the worker threads, so it can do the SAM parsing itself (see
+/// `sam::RawSamBlock`), leaving only the cheap cutting of the input into blocks to the calling
+/// thread.
+pub fn perform_count_blocks<I, B, D>(
+    blocks: I,
+    decode: D,
+    sq_header: &[(String, i64)],
+    sample_name: &str,
+    opts: &CountOpts,
+) -> NgResult<String>
+where
+    I: Iterator<Item = NgResult<B>>,
+    B: Send,
+    D: Fn(B) -> NgResult<Vec<Vec<SamLine>>> + Sync,
+{
     let annotators = load_annotators(opts, sq_header)?;
 
     let mut counts: Vec<Vec<f64>> = annotators.iter().map(|a| vec![0.0; a.ann_size()]).collect();
     let mut to_distribute: Vec<Vec<Vec<usize>>> =
         (0..annotators.len()).map(|_| Vec::new()).collect();
 
-    // Annotate read groups in parallel (order-preserving), then fold the per-group results into
-    // the count vectors serially in input order. The annotation (`annotate_read_group` — the hot
-    // path for GFF interval lookups) is pure; the fold stays serial so the floating-point
-    // accumulation order, and hence the output, is identical to the single-threaded path. This
-    // mirrors Haskell's `asyncMapEitherC mapthreads` feeding an ordered count fold.
+    // Decode and annotate blocks of read groups in parallel, then fold the per-group results into
+    // the count vectors in input order (`par_for_each_ordered`). The annotation
+    // (`annotate_read_group` — the hot path for GFF interval lookups) is pure; the fold stays in
+    // order so the floating-point accumulation order, and hence the output, is identical to the
+    // single-threaded path. This mirrors Haskell's `asyncMapEitherC mapthreads` feeding an ordered
+    // count fold.
     let n_threads = crate::parallel::n_threads();
-    const BLOCK: usize = 1024;
-    let annotate_block = |chunk: NgResult<Vec<Vec<SamLine>>>| -> NgResult<Vec<Vec<Vec<usize>>>> {
-        let chunk = chunk?;
-        let mut out = Vec::with_capacity(chunk.len());
-        for g in &chunk {
+    let annotate_block = |block: NgResult<B>| -> NgResult<Vec<Vec<Vec<usize>>>> {
+        let groups = decode(block?)?;
+        let mut out = Vec::with_capacity(groups.len());
+        for g in &groups {
             let mut per_ann = Vec::with_capacity(annotators.len());
             for ann in &annotators {
                 per_ann.push(ann.annotate_read_group(opts, g)?);
@@ -333,11 +358,7 @@ where
         }
         Ok(out)
     };
-    for block in crate::parallel::par_map_ordered(
-        crate::parallel::chunked(groups.into_iter(), BLOCK),
-        n_threads,
-        annotate_block,
-    ) {
+    crate::parallel::par_for_each_ordered(blocks, n_threads, annotate_block, |block| {
         for per_ann in block? {
             for (ai, idxs) in per_ann.into_iter().enumerate() {
                 let c = &mut counts[ai];
@@ -362,7 +383,8 @@ where
                 }
             }
         }
-    }
+        Ok(())
+    })?;
 
     let mut results: Vec<Vec<f64>> = Vec::with_capacity(annotators.len());
     for (ai, ann) in annotators.iter().enumerate() {

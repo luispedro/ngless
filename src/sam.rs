@@ -251,7 +251,12 @@ fn read_int_tab(input: &str) -> Option<(i64, &str)> {
 /// Read a leading (optionally signed) integer, mirroring `B8.readInt`. Returns the value and the
 /// remaining input starting at the first non-digit.
 fn read_int(input: &str) -> Option<(i64, &str)> {
-    let bytes = input.as_bytes();
+    let (val, i) = read_int_bytes(input.as_bytes())?;
+    Some((val, &input[i..]))
+}
+
+/// [`read_int`] on bytes: the value and the index of the first byte after the integer.
+fn read_int_bytes(bytes: &[u8]) -> Option<(i64, usize)> {
     let mut i = 0;
     let neg = match bytes.first() {
         Some(b'-') => {
@@ -273,7 +278,7 @@ fn read_int(input: &str) -> Option<(i64, &str)> {
     if i == start {
         return None;
     }
-    Some((if neg { -val } else { val }, &input[i..]))
+    Some((if neg { -val } else { val }, i))
 }
 
 /// A streaming reader over the *text* of a SAM/BAM file: transparently decompresses gzip
@@ -386,9 +391,20 @@ pub enum SamItem {
     Data(Vec<(SamLine, String)>),
 }
 
+/// A source of SAM lines (terminator stripped) for [`SamGroups`]: `None` at the end.
+pub trait SamLines {
+    fn next_line(&mut self) -> NgResult<Option<String>>;
+}
+
+impl SamLines for SamReader {
+    fn next_line(&mut self) -> NgResult<Option<String>> {
+        SamReader::next_line(self)
+    }
+}
+
 /// Lazy iterator over `SamItem`s, the streaming analogue of the old whole-file `group_sam`.
-pub struct SamGroups {
-    reader: SamReader,
+pub struct SamGroups<L: SamLines = SamReader> {
+    reader: L,
     paired: bool,
     cur: Vec<(SamLine, String)>,
     cur_key: Option<(String, bool)>,
@@ -399,17 +415,23 @@ pub struct SamGroups {
 
 /// Open `path` and group its records the way `select` does (see `SamItem`).
 pub fn group_sam_stream(path: &str, paired: bool) -> NgResult<SamGroups> {
-    Ok(SamGroups {
-        reader: open_sam(path)?,
-        paired,
-        cur: Vec::new(),
-        cur_key: None,
-        pending: None,
-        done: false,
-    })
+    Ok(SamGroups::new(open_sam(path)?, paired))
 }
 
-impl Iterator for SamGroups {
+impl<L: SamLines> SamGroups<L> {
+    fn new(reader: L, paired: bool) -> Self {
+        SamGroups {
+            reader,
+            paired,
+            cur: Vec::new(),
+            cur_key: None,
+            pending: None,
+            done: false,
+        }
+    }
+}
+
+impl<L: SamLines> Iterator for SamGroups<L> {
     type Item = NgResult<SamItem>;
 
     fn next(&mut self) -> Option<NgResult<SamItem>> {
@@ -472,6 +494,267 @@ impl Iterator for SamGroups {
                 self.cur.push((sl, line));
             }
         }
+    }
+}
+
+/// A block of raw SAM lines, cut by [`RawSamBlocks`] so that it never splits a read group (nor a
+/// header): grouping its lines on their own (see [`RawSamBlock::items`]) yields exactly the items
+/// that [`group_sam_stream`] yields for the same stretch of the file — including where an error
+/// is reported.
+///
+/// Cutting is cheap (it only looks at the read name, plus the flag for unpaired grouping), so it
+/// runs on one thread while the expensive part — parsing the records and whatever is done with
+/// them — runs in parallel on the blocks.
+#[derive(Debug, Default)]
+pub struct RawSamBlock {
+    /// Non-empty lines, terminator-normalised, each followed by `\n`.
+    data: Vec<u8>,
+    /// Whether the last line of `data` is a look-ahead copy of the first line of the next block.
+    /// `SamGroups` only closes a group once it has read (and parsed) the following line, so a
+    /// malformed line there makes it drop that group and report the error; keeping the line
+    /// here reproduces that. The look-ahead line's own item belongs to the next block and is not
+    /// yielded.
+    lookahead: bool,
+    /// A read error (or a failed BAM decode) that ends the stream right after `data`.
+    error: Option<NgError>,
+}
+
+impl RawSamBlock {
+    /// Group the block's lines into [`SamItem`]s with the same logic (and errors) as
+    /// [`group_sam_stream`].
+    pub fn items(&self, paired: bool) -> RawSamItems<'_> {
+        let lines = BlockLines {
+            rest: &self.data,
+            error: self.error.clone(),
+        };
+        RawSamItems {
+            groups: SamGroups::new(lines, paired),
+            held: None,
+            pending_err: None,
+            lookahead: self.lookahead,
+        }
+    }
+}
+
+/// Iterator over the items of a [`RawSamBlock`] (see [`RawSamBlock::items`]).
+pub struct RawSamItems<'a> {
+    groups: SamGroups<BlockLines<'a>>,
+    /// The latest item, held back until we know it is not the look-ahead line's.
+    held: Option<SamItem>,
+    /// An error to report once the held item has been yielded.
+    pending_err: Option<NgError>,
+    lookahead: bool,
+}
+
+impl Iterator for RawSamItems<'_> {
+    type Item = NgResult<SamItem>;
+
+    fn next(&mut self) -> Option<NgResult<SamItem>> {
+        if !self.lookahead {
+            return self.groups.next();
+        }
+        if let Some(e) = self.pending_err.take() {
+            return Some(Err(e));
+        }
+        loop {
+            match self.groups.next() {
+                Some(Ok(item)) => {
+                    if let Some(prev) = self.held.replace(item) {
+                        return Some(Ok(prev));
+                    }
+                }
+                // An error can only come from a line before the look-ahead one or from the
+                // look-ahead line itself (whose item then never forms), so the held item is a
+                // complete one of this block.
+                Some(Err(e)) => {
+                    return match self.held.take() {
+                        Some(prev) => {
+                            self.pending_err = Some(e);
+                            Some(Ok(prev))
+                        }
+                        None => Some(Err(e)),
+                    };
+                }
+                // The look-ahead line always starts a new item, so the last item is its own and
+                // belongs to the next block: drop it.
+                None => {
+                    self.held = None;
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// The lines of a [`RawSamBlock`], validated as UTF-8 like [`SamReader`] does, followed by the
+/// block's trailing error, if any.
+pub struct BlockLines<'a> {
+    rest: &'a [u8],
+    error: Option<NgError>,
+}
+
+impl SamLines for BlockLines<'_> {
+    fn next_line(&mut self) -> NgResult<Option<String>> {
+        let Some(i) = memchr::memchr(b'\n', self.rest) else {
+            return match self.error.take() {
+                Some(e) => Err(e),
+                None => Ok(None),
+            };
+        };
+        let line = &self.rest[..i];
+        self.rest = &self.rest[i + 1..];
+        match std::str::from_utf8(line) {
+            Ok(l) => Ok(Some(l.to_string())),
+            Err(_) => Err(NgError::new(
+                NgErrorType::DataError,
+                "Could not read SAM input: stream did not contain valid UTF-8",
+            )),
+        }
+    }
+}
+
+/// Cuts a SAM/BAM stream into [`RawSamBlock`]s of (up to) `items_per_block` items, where an item
+/// is a header line or a read group, as in [`SamItem`].
+pub struct RawSamBlocks {
+    reader: SamReader,
+    paired: bool,
+    items_per_block: usize,
+    /// Grouping key (read name, first-in-pair bit) of the last alignment line read, valid if
+    /// `in_group` (i.e., a following line with the same key continues its group).
+    cur_qname: Vec<u8>,
+    cur_first: bool,
+    in_group: bool,
+    /// A line already read (with its `\n`) that starts the next block.
+    carry: Vec<u8>,
+    capacity_hint: usize,
+    done: bool,
+}
+
+/// Open `path` (see [`open_sam`]) and cut it into blocks of `items_per_block` items, for grouping
+/// with `paired` (see [`group_sam_stream`]).
+pub fn raw_sam_blocks(path: &str, paired: bool, items_per_block: usize) -> NgResult<RawSamBlocks> {
+    Ok(RawSamBlocks {
+        reader: open_sam(path)?,
+        paired,
+        items_per_block: items_per_block.max(1),
+        cur_qname: Vec::new(),
+        cur_first: false,
+        in_group: false,
+        carry: Vec::new(),
+        capacity_hint: 0,
+        done: false,
+    })
+}
+
+impl RawSamBlocks {
+    /// Whether `line` (a non-empty line) starts a new item, updating the current group key. Must
+    /// agree with `SamGroups`: a header is always its own item; an alignment line continues the
+    /// current group iff its key equals the previous alignment line's (with no header between).
+    /// Returns `None` if the key cannot be extracted: the line is then malformed and parsing it
+    /// fails (`parse_sam_line` reads the same two fields first).
+    fn starts_item(&mut self, line: &[u8]) -> Option<bool> {
+        if line[0] == b'@' {
+            self.in_group = false;
+            return Some(true);
+        }
+        let tab = memchr::memchr(b'\t', line)?;
+        let qname = &line[..tab];
+        let first = if self.paired {
+            false
+        } else {
+            let (flag, _) = read_int_bytes(&line[tab + 1..])?;
+            flag & 0x40 != 0
+        };
+        if self.in_group && self.cur_qname == qname && self.cur_first == first {
+            return Some(false);
+        }
+        self.cur_qname.clear();
+        self.cur_qname.extend_from_slice(qname);
+        self.cur_first = first;
+        self.in_group = true;
+        Some(true)
+    }
+}
+
+impl Iterator for RawSamBlocks {
+    type Item = NgResult<RawSamBlock>;
+
+    fn next(&mut self) -> Option<NgResult<RawSamBlock>> {
+        if self.done && self.carry.is_empty() {
+            return None;
+        }
+        let mut data = Vec::with_capacity(self.capacity_hint.max(self.carry.len()));
+        let mut n_items = 0;
+        if !self.carry.is_empty() {
+            data.append(&mut self.carry);
+            n_items = 1;
+        }
+        let mut lookahead = false;
+        let mut error = None;
+        while !self.done {
+            let start = data.len();
+            match self.reader.inner.read_until(b'\n', &mut data) {
+                Ok(0) => {
+                    self.done = true;
+                    // EOF: wait for the BAM `samtools` child (if any), as `SamReader` does.
+                    if let Err(e) = self.reader.finish() {
+                        error = Some(e);
+                    }
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    // Whatever `read_until` appended is not a usable line (`read_line` would have
+                    // discarded it too).
+                    data.truncate(start);
+                    self.done = true;
+                    error = Some(NgError::new(
+                        NgErrorType::DataError,
+                        format!("Could not read SAM input: {e}"),
+                    ));
+                    break;
+                }
+            }
+            if data.last() == Some(&b'\n') {
+                data.pop();
+                if data.last() == Some(&b'\r') {
+                    data.pop();
+                }
+            }
+            if data.len() == start {
+                // Empty lines are skipped (as `SamGroups` does).
+                continue;
+            }
+            let starts_item = match self.starts_item(&data[start..]) {
+                Some(s) => s,
+                None => {
+                    // Malformed line: parsing it reports the error, after which nothing more is
+                    // read (as with `SamGroups`). Keep it in this block so the error comes right
+                    // after the group it interrupts.
+                    data.push(b'\n');
+                    self.done = true;
+                    break;
+                }
+            };
+            data.push(b'\n');
+            if starts_item {
+                if n_items == self.items_per_block {
+                    self.carry = data[start..].to_vec();
+                    lookahead = true;
+                    break;
+                }
+                n_items += 1;
+            }
+        }
+        if data.is_empty() && error.is_none() {
+            return None;
+        }
+        self.capacity_hint = data.len() + data.len() / 8;
+        Some(Ok(RawSamBlock {
+            data,
+            lookahead,
+            error,
+        }))
     }
 }
 
@@ -658,5 +941,118 @@ mod tests {
         fn match_size_cigar_for_test(&self, include_i: bool, include_soft: bool) -> i64 {
             match_size_cigar(include_i, include_soft, &self.cigar).unwrap()
         }
+    }
+
+    /// Items (shapes, or the error message), up to and including the first error.
+    fn shapes_upto_err(it: impl Iterator<Item = NgResult<SamItem>>) -> Vec<Result<String, String>> {
+        let mut out = Vec::new();
+        for item in it {
+            match item {
+                Ok(i) => out.push(Ok(item_shape(&i))),
+                Err(e) => {
+                    out.push(Err(e.message));
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn raw_blocks_group_like_stream() {
+        let rec = |q: &str, flag: u32| {
+            format!("{q}\t{flag}\tg1\t1\t60\t4M\t*\t0\t0\tACGT\tIIII\tNM:i:0\n")
+        };
+        let mut big = String::from("@HD\tVN:1.0\n@SQ\tSN:g1\tLN:100\n");
+        for i in 0..50 {
+            let q = format!("r{}", i / 3);
+            big.push_str(&rec(&q, if i % 2 == 0 { 65 } else { 129 }));
+            if i == 20 {
+                big.push_str("@CO\tmid-stream header\n\n");
+            }
+        }
+        let cases: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            b"@HD\tVN:1.0\n".to_vec(),
+            big.clone().into_bytes(),
+            // CRLF, blank lines, no trailing newline.
+            format!(
+                "@HD\tVN:1.0\r\n\r\n{}\n{}",
+                rec("a", 0).replace('\n', "\r\n"),
+                rec("a", 0).trim_end()
+            )
+            .into_bytes(),
+            // Same name on both sides of a header: two groups.
+            format!("{}@CO\tx\n{}", rec("a", 0), rec("a", 0)).into_bytes(),
+            // Malformed lines (no tab; too few fields; bad flag) after some good groups.
+            format!("{}{}garbage\n{}", rec("a", 0), rec("b", 0), rec("c", 0)).into_bytes(),
+            format!("{}{}b\t0\t*\n{}", rec("a", 0), rec("b", 0), rec("c", 0)).into_bytes(),
+            format!(
+                "{}{}b\tx\t*\t0\t0\t*\t*\t0\t0\tA\tI\n",
+                rec("a", 0),
+                rec("b", 0)
+            )
+            .into_bytes(),
+            // Invalid UTF-8 in a record.
+            [
+                rec("a", 0).as_bytes(),
+                b"b\xff\t0\tg1\t1\t60\t4M\t*\t0\t0\tACGT\tIIII\n",
+                rec("c", 0).as_bytes(),
+            ]
+            .concat(),
+        ];
+        let dir = std::env::temp_dir();
+        for (ci, text) in cases.iter().enumerate() {
+            let path = dir.join(format!(
+                "ngless_raw_blocks_test_{}_{ci}.sam",
+                std::process::id()
+            ));
+            std::fs::write(&path, text).unwrap();
+            let path = path.to_string_lossy().to_string();
+            for paired in [true, false] {
+                let want = shapes_upto_err(group_sam_stream(&path, paired).unwrap());
+                for block in [1, 2, 3, 1000] {
+                    let mut got = Vec::new();
+                    'outer: for b in raw_sam_blocks(&path, paired, block).unwrap() {
+                        let b = match b {
+                            Ok(b) => b,
+                            Err(e) => {
+                                got.push(Err(e.message));
+                                break;
+                            }
+                        };
+                        for r in shapes_upto_err(b.items(paired)) {
+                            let is_err = r.is_err();
+                            got.push(r);
+                            if is_err {
+                                break 'outer;
+                            }
+                        }
+                    }
+                    assert_eq!(got, want, "case {ci}, paired={paired}, block={block}");
+                }
+            }
+            std::fs::remove_file(&path).ok();
+        }
+    }
+
+    #[test]
+    fn raw_blocks_have_the_requested_number_of_items() {
+        let mut text = String::from("@HD\tVN:1.0\n");
+        for i in 0..10 {
+            for _ in 0..2 {
+                text.push_str(&format!("r{i}\t0\t*\t0\t0\t*\t*\t0\t0\tA\tI\n"));
+            }
+        }
+        let path =
+            std::env::temp_dir().join(format!("ngless_raw_blocks_n_{}.sam", std::process::id()));
+        std::fs::write(&path, &text).unwrap();
+        let n: Vec<usize> = raw_sam_blocks(&path.to_string_lossy(), true, 4)
+            .unwrap()
+            .map(|b| b.unwrap().items(true).count())
+            .collect();
+        std::fs::remove_file(&path).ok();
+        // 1 header + 10 groups = 11 items.
+        assert_eq!(n, vec![4, 4, 3]);
     }
 }

@@ -462,7 +462,7 @@ impl StreamWriter {
     /// Create a writer for `path`, choosing the compressor by extension. Levels replicate
     /// [`write_bytes`]: gzip/bzip2 `Compression::default()`, zstd [`ZSTD_LEVEL`].
     pub fn create(path: &str) -> NgResult<StreamWriter> {
-        StreamWriter::create_with_level(path, ZSTD_LEVEL)
+        StreamWriter::create_impl(path, path, ZSTD_LEVEL, 0)
     }
 
     /// Stream to `write_path` while choosing the compressor (and error-message path) from
@@ -470,17 +470,26 @@ impl StreamWriter {
     /// that is later renamed onto the real destination (`ext_path`), while still compressing per the
     /// destination's extension. Used by [`write_atomically`]-based streaming output.
     pub fn create_at(write_path: &str, ext_path: &str) -> NgResult<StreamWriter> {
-        StreamWriter::create_impl(write_path, ext_path, ZSTD_LEVEL)
+        StreamWriter::create_impl(write_path, ext_path, ZSTD_LEVEL, 0)
     }
 
-    /// Like [`create`](StreamWriter::create) but with an explicit zstd compression level (used by
-    /// intermediate temp files via [`INTERMEDIATE_ZSTD_LEVEL`]). The level only affects the zstd
-    /// case; gzip/bzip2/uncompressed are unchanged.
-    pub fn create_with_level(path: &str, zstd_level: i32) -> NgResult<StreamWriter> {
-        StreamWriter::create_impl(path, path, zstd_level)
+    /// Like [`create`](StreamWriter::create) but for an intermediate temp file: zstd output uses
+    /// [`INTERMEDIATE_ZSTD_LEVEL`] and, with `--jobs` > 1, zstd's multi-threaded compression.
+    /// A single compression thread cannot keep up with parallel producers (e.g. ~7s for the 3 GB
+    /// output of a `select` block that otherwise takes ~3s); the compressed bytes then depend on
+    /// the thread count, which is fine for internal files. gzip/bzip2/uncompressed are unchanged.
+    pub fn create_intermediate(path: &str) -> NgResult<StreamWriter> {
+        let n = crate::parallel::n_threads();
+        let workers = if n > 1 { n as u32 } else { 0 };
+        StreamWriter::create_impl(path, path, INTERMEDIATE_ZSTD_LEVEL, workers)
     }
 
-    fn create_impl(write_path: &str, ext_path: &str, zstd_level: i32) -> NgResult<StreamWriter> {
+    fn create_impl(
+        write_path: &str,
+        ext_path: &str,
+        zstd_level: i32,
+        zstd_workers: u32,
+    ) -> NgResult<StreamWriter> {
         // The file is created at `write_path`, but compression and error messages track `ext_path`
         // (the eventual destination the caller cares about).
         let path = ext_path;
@@ -513,10 +522,14 @@ impl StreamWriter {
                 bzip2::Compression::default(),
             )),
             Compress::Xz => Encoder::Xz(xz2::write::XzEncoder::new(BufWriter::new(f), XZ_LEVEL)),
-            Compress::Zstd => Encoder::Zstd(
-                zstd::stream::write::Encoder::new(BufWriter::new(f), zstd_level)
-                    .map_err(sys_err)?,
-            ),
+            Compress::Zstd => {
+                let mut enc = zstd::stream::write::Encoder::new(BufWriter::new(f), zstd_level)
+                    .map_err(sys_err)?;
+                if zstd_workers > 0 {
+                    enc.multithread(zstd_workers).map_err(sys_err)?;
+                }
+                Encoder::Zstd(enc)
+            }
         };
         // Bounded channel for back-pressure: a slow compressor stalls the producer rather than
         // letting unbounded buffers pile up in memory.

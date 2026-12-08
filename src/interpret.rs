@@ -1290,37 +1290,45 @@ impl Interpreter {
             &self.module_references(),
         )?;
 
-        // Stream the SAM in read-name groups (mirroring the conduit pipeline) to keep memory
-        // bounded — no more than one read group is held at a time. All `@SQ` headers precede the
-        // alignment records, so we eagerly consume the leading header items into `sq_header` (which
-        // `perform_count` needs up front to build its annotators), stopping at the first data group,
-        // then feed the remaining groups lazily.
-        let mut stream = group_sam_stream(&path.to_string_lossy(), true)?;
+        // Stream the SAM in blocks of read-name groups (mirroring the conduit pipeline) to keep
+        // memory bounded. All `@SQ` headers precede the alignment records, and `perform_count`
+        // needs them up front to build its annotators, so the leading blocks are grouped here
+        // until the first data group appears; that block and all later ones are then parsed,
+        // grouped and annotated on the worker threads (which skip the header items: a header
+        // after the first alignment is not valid SAM and is ignored, as it cannot retroactively
+        // change the already-built annotators).
+        const BLOCK: usize = 1024;
+        let mut blocks = sam::raw_sam_blocks(&path.to_string_lossy(), true, BLOCK)?;
         let mut sq_header: Vec<(String, i64)> = Vec::new();
-        let mut first_group: Option<Vec<SamLine>> = None;
-        for item in stream.by_ref() {
-            match item? {
-                SamItem::Header(h) => {
-                    if let Some(sq) = parse_sq_header(&h) {
-                        sq_header.push(sq);
+        let mut first_data_block: Option<sam::RawSamBlock> = None;
+        'headers: for block in blocks.by_ref() {
+            let block = block?;
+            for item in block.items(true) {
+                match item? {
+                    SamItem::Header(h) => {
+                        if let Some(sq) = parse_sq_header(&h) {
+                            sq_header.push(sq);
+                        }
                     }
-                }
-                SamItem::Data(g) => {
-                    first_group = Some(g.into_iter().map(|(s, _)| s).collect());
-                    break;
+                    SamItem::Data(_) => {
+                        first_data_block = Some(block);
+                        break 'headers;
+                    }
                 }
             }
         }
-        // Any header appearing after the first alignment is not valid SAM and is ignored (it cannot
-        // retroactively change the already-built annotators).
-        let rest = stream.filter_map(|item| match item {
-            Ok(SamItem::Header(_)) => None,
-            Ok(SamItem::Data(g)) => Some(Ok(g.into_iter().map(|(s, _)| s).collect())),
-            Err(e) => Some(Err(e)),
-        });
-        let groups = first_group.map(Ok).into_iter().chain(rest);
-
-        let tsv = crate::count::perform_count(groups, &sq_header, &name, &opts)?;
+        let groups_of = |block: sam::RawSamBlock| -> NgResult<Vec<Vec<SamLine>>> {
+            let mut groups = Vec::new();
+            for item in block.items(true) {
+                if let SamItem::Data(g) = item? {
+                    groups.push(g.into_iter().map(|(s, _)| s).collect());
+                }
+            }
+            Ok(groups)
+        };
+        let all_blocks = first_data_block.map(Ok).into_iter().chain(blocks);
+        let tsv =
+            crate::count::perform_count_blocks(all_blocks, groups_of, &sq_header, &name, &opts)?;
         let out = self.new_temp_path("counts.", "txt")?;
         std::fs::write(&out, tsv).map_err(|e| {
             NgError::new(
@@ -2199,18 +2207,19 @@ impl Interpreter {
         let cond = select::parse_conditions(&keep_if, &drop_if)?;
         let outpath = self.new_temp_path("selected_", "sam")?;
         let mut out = sam_temp_writer(&outpath)?;
-        // Render each SAM item to its output bytes in parallel (order-preserving), then write the
-        // rendered blocks serially in order. The per-group work (`apply_conditions` + reinjection)
-        // is pure, so the output is byte-identical at any `--jobs` count (mirrors the `ncap-1`
-        // parallel select in `Interpret.hs`). Headers, which precede the data groups in the
-        // stream, are rendered verbatim by the same map, preserving their position.
+        // Parse, group and render blocks of SAM items to their output bytes in parallel, writing
+        // the rendered blocks in input order (`par_for_each_ordered`); this thread only cuts the
+        // input into blocks that never split a read group. The per-group work (`apply_conditions`
+        // + reinjection) is pure, so the output is byte-identical at any `--jobs` count (mirrors
+        // the `ncap-1` parallel select in `Interpret.hs`). Headers, which precede the data groups
+        // in the stream, are rendered verbatim by the same map, preserving their position.
         let n_threads = crate::parallel::n_threads();
         const BLOCK: usize = 1024;
-        let render = |chunk: NgResult<Vec<SamItem>>| -> NgResult<Vec<u8>> {
-            let chunk = chunk?;
+        let render = |block: NgResult<sam::RawSamBlock>| -> NgResult<Vec<u8>> {
+            let block = block?;
             let mut buf = Vec::new();
-            for item in chunk {
-                match item {
+            for item in block.items(paired) {
+                match item? {
                     SamItem::Header(line) => {
                         buf.extend_from_slice(line.as_bytes());
                         buf.push(b'\n');
@@ -2226,13 +2235,12 @@ impl Interpreter {
             }
             Ok(buf)
         };
-        for bytes in crate::parallel::par_map_ordered(
-            crate::parallel::chunked(group_sam_stream(&path.to_string_lossy(), paired)?, BLOCK),
+        crate::parallel::par_for_each_ordered(
+            sam::raw_sam_blocks(&path.to_string_lossy(), paired, BLOCK)?,
             n_threads,
             render,
-        ) {
-            out.write_all(&bytes?).map_err(sam_write_err)?;
-        }
+            |bytes| out.write_all(&bytes?).map_err(sam_write_err),
+        )?;
         out.flush().map_err(sam_write_err)?;
         Ok(NGLessObject::MappedReadSet {
             name,
@@ -2258,42 +2266,58 @@ impl Interpreter {
         // internal readers via `group_sam_stream`/`read_sam_text` (`open_read`), samtools via the
         // `samtools_input` decompression shim, and `write` via `copy_fastq`.
         let outpath = self.new_temp_path("selected_", "sam.zst")?;
-        let mut out = crate::compression::StreamWriter::create_with_level(
-            &outpath.to_string_lossy(),
-            crate::compression::INTERMEDIATE_ZSTD_LEVEL,
-        )?;
-        for item in group_sam_stream(&path.to_string_lossy(), paired)? {
-            match item? {
-                SamItem::Header(line) => {
-                    writeln!(out, "{line}").map_err(sam_write_err)?;
-                }
-                SamItem::Data(group) => {
-                    let group_lines: Vec<SamLine> = group.iter().map(|(s, _)| s.clone()).collect();
-                    let (status, value) = self.interpret_block_stmt(
-                        var,
-                        NGLessObject::MappedRead(group_lines.clone()),
-                        &block.body,
-                    )?;
-                    if status == BlockStatus::Discarded {
-                        continue;
+        let mut out =
+            crate::compression::StreamWriter::create_intermediate(&outpath.to_string_lossy())?;
+        // As in `execute_select`: blocks of read groups are parsed, run through the user block and
+        // rendered on the worker threads; the rendered bytes are written in input order, so the
+        // output does not depend on `--jobs`.
+        let n_threads = crate::parallel::n_threads();
+        const BLOCK: usize = 1024;
+        let render = |sblock: NgResult<sam::RawSamBlock>| -> NgResult<Vec<u8>> {
+            let sblock = sblock?;
+            let mut buf = Vec::new();
+            for item in sblock.items(paired) {
+                match item? {
+                    SamItem::Header(line) => {
+                        buf.extend_from_slice(line.as_bytes());
+                        buf.push(b'\n');
                     }
-                    let rs = match value {
-                        NGLessObject::MappedRead(rs) => rs,
-                        other => {
-                            return Err(NgError::should_not_occur(format!(
+                    SamItem::Data(group) => {
+                        let group_lines: Vec<SamLine> = group.into_iter().map(|(s, _)| s).collect();
+                        let (status, value) = self.interpret_block_stmt(
+                            var,
+                            NGLessObject::MappedRead(group_lines.clone()),
+                            &block.body,
+                        )?;
+                        if status == BlockStatus::Discarded {
+                            continue;
+                        }
+                        let rs = match value {
+                            NGLessObject::MappedRead(rs) => rs,
+                            other => {
+                                return Err(NgError::should_not_occur(format!(
                                 "Expected variable {var} to contain a mapped read, got {other:?}"
                             )))
+                            }
+                        };
+                        if rs.is_empty() {
+                            continue;
                         }
-                    };
-                    if rs.is_empty() {
-                        continue;
-                    }
-                    for l in select::reinject_sequences(&group_lines, &rs)? {
-                        writeln!(out, "{}", encode_sam_line(&l)).map_err(sam_write_err)?;
+                        for l in select::reinject_sequences(&group_lines, &rs)? {
+                            buf.extend_from_slice(encode_sam_line(&l).as_bytes());
+                            buf.push(b'\n');
+                        }
                     }
                 }
             }
-        }
+            Ok(buf)
+        };
+        crate::parallel::par_for_each_ordered(
+            sam::raw_sam_blocks(&path.to_string_lossy(), paired, BLOCK)?,
+            n_threads,
+            render,
+            |bytes| out.write_chunk(&bytes?),
+        )?;
         out.finish()?;
         Ok(NGLessObject::MappedReadSet {
             name,
@@ -3464,13 +3488,12 @@ impl Interpreter {
         let p1path = self.new_temp_path("preprocessed.1.", "fq.zst")?;
         let p2path = self.new_temp_path("preprocessed.2.", "fq.zst")?;
         let spath = self.new_temp_path("preprocessed.singles.", "fq.zst")?;
-        let lvl = crate::compression::INTERMEDIATE_ZSTD_LEVEL;
         let mut w1 =
-            crate::compression::StreamWriter::create_with_level(&p1path.to_string_lossy(), lvl)?;
+            crate::compression::StreamWriter::create_intermediate(&p1path.to_string_lossy())?;
         let mut w2 =
-            crate::compression::StreamWriter::create_with_level(&p2path.to_string_lossy(), lvl)?;
+            crate::compression::StreamWriter::create_intermediate(&p2path.to_string_lossy())?;
         let mut ws =
-            crate::compression::StreamWriter::create_with_level(&spath.to_string_lossy(), lvl)?;
+            crate::compression::StreamWriter::create_intermediate(&spath.to_string_lossy())?;
         let (mut a1, mut a2, mut as_) = (
             fastq::FastQStatsAcc::new(),
             fastq::FastQStatsAcc::new(),
