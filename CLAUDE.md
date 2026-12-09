@@ -44,6 +44,11 @@ committed `expected.*` files; the harness runs ngless and `diff`s actual output 
 produced by the old Haskell binary; the suite is the regression gate for output, but exact
 Haskell parity is **no longer a goal** (see "Output stability" below).
 
+Always set `NGLESS_BIN`: without it, the harness tests whatever `ngless` is on `$PATH`
+(e.g. a bioconda install), not your build. Each test runs as
+`$NGLESS_BIN --quiet -t temp [cmdargs] *.ngl`, inside the test dir. The harness then deletes
+`output.*`, `temp/` and `*.output_ngless`, so to inspect a failure, rerun that command by hand.
+
 **External tools** (samtools, bwa, minimap2, prodigal, megahit) are NOT bundled. The binary
 finds them on `$PATH` or via per-tool overrides `NGLESS_SAMTOOLS_BIN`, `NGLESS_BWA_BIN`,
 `NGLESS_MINIMAP2_BIN`, `NGLESS_PRODIGAL_BIN`, `NGLESS_MEGAHIT_BIN`. `pixi.toml` pins these
@@ -53,13 +58,33 @@ tools; CI and local runs get them via pixi:
 pixi run --environment default bash -c 'NGLESS_BIN="$PWD/target/release/ngless" ./run-tests.sh'
 ```
 
-CI is `.github/workflows/build_rust.yml`.
+CI is `.github/workflows/build_rust.yml` (fmt check → release build → `cargo test` →
+functional suite under pixi).
 
-## ChangeLog
+## ChangeLog, docs, commits
 
 Update `ChangeLog` for any user-visible change (new/changed/removed functions, flags,
 output, bug fixes) and for large internal changes. Add a bullet under the current unreleased
 version block at the top, matching the existing tab-indented `* ...` style.
+
+User documentation (published on readthedocs) lives in `docs/sources/`. Per `CONTRIBUTING.md`,
+any change beyond the smallest also goes in `docs/sources/whatsnew.rst`. A change in behaviour
+also goes in `docs/sources/backwards.md`: the project has a strong culture of strict backwards
+compatibility, so a behaviour change needs a stated reason. `skills/SKILL.md` (plus
+`skills/references/`) is a tracked Claude skill for writing `.ngl` scripts; keep it in sync
+when the language changes.
+
+Commit subjects start with an uppercase tag: `NEW`, `ENH`, `FIX`, `DOC`, `TST`, `RFCT`, `MIN`,
+`CI`, `RLS`.
+
+## Releases
+
+A version bump (`RLS Version X.Y.Z` commit) touches: `Cargo.toml`, `pixi.toml` (`[package]`
+version; differs from Cargo only for pre-releases, `-beta` vs `.beta`), `src/lib.rs`
+(`VERSION_STR`, `VERSION_STR_LONG`, `DATE_STR` and their unit tests), `docs/sources/conf.py`,
+`CITATION.cff`, `skills/SKILL.md`, this file, the `ChangeLog` (rename the unreleased block),
+`docs/sources/whatsnew.rst`, `README.md`'s release-docs link, and the version in the header
+line of `tests/*/expected.stdout.txt`.
 
 ## Architecture
 
@@ -117,6 +142,13 @@ Cross-cutting:
 - `progress.rs` — single-line terminal progress bar with ETA (port of `Utils/ProgressBar.hs`);
   drawn via `output::transient_msg` for the download and bwa-mapping paths.
 - `export.rs` — `--export-json` (mirrors `JSONScript.hs`).
+- `report.rs` — end-of-run HTML report: a single self-contained, offline `index.html` built
+  from `src/report/template.html` (embedded via `include_str!`, one `{{DATA}}` placeholder)
+  plus `fq.tsv`/`mappings.tsv`.
+
+`Modules/<name>.ngm/<version>/module.yaml` are external-module definitions (loaded by
+`external_modules.rs`): the gene catalogs (IGC, OM-RGC, the mouse/pig/dog gut catalogs) and
+`example-cmd`, which `Modules/Makefile` packages as a tarball.
 
 ## Output stability
 

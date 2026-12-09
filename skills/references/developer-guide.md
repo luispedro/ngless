@@ -219,7 +219,6 @@ A directory may also contain:
 - `run.sh` — custom invocation (replaces the default `ngless --quiet -t temp ... *.ngl`)
 - `check.sh` — extra assertions
 - `cleanup.sh` — cleanup after the test
-- `TRAVIS_SKIP` — skip in CI
 
 Naming conventions: directories named `error-*` expect a non-zero exit; `error-validation-*` are run
 with `-n` (validate only).

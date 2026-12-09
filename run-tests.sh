@@ -5,8 +5,9 @@ shopt -s nullglob
 # This script is located on the root of the repository:
 basedir="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
-# Which ngless binary to test. Defaults to `ngless` on the PATH (the Haskell build);
-# point it at the Rust build with e.g. NGLESS_BIN=target/release/ngless ./run-tests.sh
+# Which ngless binary to test. Defaults to `ngless` on the PATH (which may be an
+# installed release, not your build); to test a local build, use e.g.
+# NGLESS_BIN=target/release/ngless ./run-tests.sh
 NGLESS_BIN="${NGLESS_BIN:-ngless}"
 
 # Resolve to an absolute path so it keeps working after we `cd` into each test
@@ -37,10 +38,6 @@ for testdir in tests/*; do
             continue
         fi
         cur_ok=yes
-        if test -f "${testdir}/TRAVIS_SKIP" -a "x$TRAVIS" = xtrue; then
-            echo "Skipping $testdir on Travis"
-            continue
-        fi
         echo "Running $testdir"
         cd "$testdir"
         mkdir -p temp
