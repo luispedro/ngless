@@ -525,19 +525,43 @@ fn is_comment(line: &str) -> bool {
     line.is_empty() || line.starts_with('#')
 }
 
+/// The header line of a functional map, reading only as far as it: the last leading comment
+/// line, or the first line if there are no leading comments (the same rule as
+/// [`load_functional_map`]). `None` for an empty file. Line endings are stripped as by
+/// [`str::lines`].
+fn read_map_header<R: std::io::BufRead>(mut reader: R, path: &str) -> NgResult<Option<String>> {
+    let mut last_comment: Option<String> = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader
+            .read_line(&mut line)
+            .map_err(|e| data_error(format!("Error reading map file {path}: {e}")))?;
+        if n == 0 {
+            return Ok(last_comment);
+        }
+        if line.ends_with('\n') {
+            line.pop();
+            if line.ends_with('\r') {
+                line.pop();
+            }
+        }
+        if !is_comment(&line) {
+            return Ok(Some(last_comment.unwrap_or(line)));
+        }
+        last_comment = Some(std::mem::take(&mut line));
+    }
+}
+
 /// Check that every requested feature is a column of the functional map at `path` (mirrors the
 /// functional-map branch of `executeCountCheck`). Used by the IO-validation pass to report a
 /// missing-feature error *before* the script runs. The header line is split on tabs and compared
 /// against all columns (including the leading gene-name column, as in Haskell).
 pub fn check_functional_features(path: &str, features: &[String], lno: usize) -> NgResult<()> {
-    let text = compression::read_to_string(path)?;
-    let lines: Vec<&str> = text.lines().collect();
-    let mut first_data = 0;
-    while first_data < lines.len() && is_comment(lines[first_data]) {
-        first_data += 1;
-    }
-    let header_idx = if first_data == 0 { 0 } else { first_data - 1 };
-    let columns: Vec<&str> = match lines.get(header_idx) {
+    // Only the header is needed: stop reading there rather than decompressing the whole map
+    // (which can be several GB for a gene catalog).
+    let header = read_map_header(compression::open_read(path)?, path)?;
+    let columns: Vec<&str> = match &header {
         Some(h) => h.split('\t').collect(),
         None => Vec::new(),
     };
@@ -983,5 +1007,44 @@ mod tests {
         };
         assert_eq!(names, vec!["A".to_string(), "B".to_string()]);
         let _ = opts; // builder path exercised; full file path covered by functional tests
+    }
+
+    fn header_of(text: &str) -> Option<String> {
+        read_map_header(text.as_bytes(), "test.map").unwrap()
+    }
+
+    #[test]
+    fn map_header_is_last_leading_comment() {
+        assert_eq!(
+            header_of("# a comment\n#gene\tko\tcog\ng1\tK1\tC1\n").as_deref(),
+            Some("#gene\tko\tcog")
+        );
+        // Empty lines count as comments, as in `load_functional_map`.
+        assert_eq!(header_of("#gene\tko\n\ng1\tK1\n").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn map_header_is_first_line_without_comments() {
+        assert_eq!(
+            header_of("gene\tko\r\ng1\tK1\r\n").as_deref(),
+            Some("gene\tko")
+        );
+    }
+
+    #[test]
+    fn map_header_of_all_comment_and_empty_files() {
+        assert_eq!(header_of("# x\n#gene\tko").as_deref(), Some("#gene\tko"));
+        assert_eq!(header_of(""), None);
+    }
+
+    #[test]
+    fn map_header_stops_before_invalid_data() {
+        // Bytes after the header are never read (here: not even valid UTF-8).
+        let mut data = b"#gene\tko\ng1\tK1\n".to_vec();
+        data.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        assert_eq!(
+            read_map_header(&data[..], "test.map").unwrap().as_deref(),
+            Some("#gene\tko")
+        );
     }
 }

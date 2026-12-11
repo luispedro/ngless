@@ -2,6 +2,16 @@
 What's New (History)
 ====================
 
+Unreleased
+----------
+
+**Memory and speed:** several code paths that read a whole file into memory now
+stream it instead.
+
+* Checking that the ``features`` requested from a ``functional_map`` exist
+  (done before the script runs) now reads only the header of the map, instead of
+  decompressing the whole file.
+
 Version 1.6.2
 -------------
 

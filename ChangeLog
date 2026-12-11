@@ -1,3 +1,8 @@
+Unreleased
+	* Checking a `count()` call that uses a `functional_map` (done before the
+	script runs, to report missing feature columns early) now reads only the
+	map's header instead of decompressing the whole file.
+
 Version 1.6.2 2026-12-08 by luispedro
 
 	Performance release: multi-threaded runs (`-j`) of `preprocess`, `select`,
