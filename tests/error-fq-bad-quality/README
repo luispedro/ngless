@@ -1,0 +1,3 @@
+The second record's quality line is four spaces, which decode to quality -32 with the 64 offset
+(below the lowest Solexa quality, -5). This must be a data error rather than a crash when the
+quality statistics are collected.

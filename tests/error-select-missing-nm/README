@@ -1,0 +1,2 @@
+The second record is aligned but its NM tag is malformed (`NM:i`, with no value), so its identity
+cannot be computed. This must be a data error, not a crash, and not a silent drop of the record.

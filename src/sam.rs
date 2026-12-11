@@ -69,13 +69,14 @@ impl SamLine {
     }
 
     /// Look up an integer optional tag (mirrors `samIntTag`): a tab-separated field of the form
-    /// `XX:i:<int>`. Returns `None` when absent or not an integer tag.
+    /// `XX:i:<int>`. Returns `None` when absent, not an integer tag, or malformed (e.g. `NM:i`
+    /// with no value, or a value that is not a whole in-range integer).
     pub fn int_tag(&self, tname: &str) -> Option<i64> {
         for field in self.extra.split('\t') {
             let b = field.as_bytes();
-            // `B.take 2 match == tname` and the type letter at offset 3 is 'i'.
-            if b.len() >= 4 && &field[..2] == tname && b[3] == b'i' {
-                if let Some((n, _)) = read_int(&field[5..]) {
+            if b.len() >= 5 && &b[..2] == tname.as_bytes() && &b[2..5] == b":i:" {
+                // `b[4]` is ASCII, so byte 5 is a char boundary.
+                if let Some((n, "")) = read_int(&field[5..]) {
                     return Some(n);
                 }
             }
@@ -105,33 +106,60 @@ impl SamLine {
     }
 }
 
+/// Iterate over the `(length, operation)` runs of a CIGAR string. Each run must be an unsigned
+/// decimal length followed by one of the SAM operations `MIDNSHP=X`; the first malformed run (or
+/// a length that does not fit an `i64`) yields `None` and ends the iteration. `*` (no alignment)
+/// is not a run sequence and so is malformed here.
+fn cigar_ops(cigar: &str) -> impl Iterator<Item = Option<(i64, u8)>> + '_ {
+    let mut rest = cigar.as_bytes();
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let ndigits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        let run = (ndigits > 0 && ndigits < rest.len())
+            .then(|| {
+                let op = rest[ndigits];
+                let n = rest[..ndigits].iter().try_fold(0i64, |acc, &d| {
+                    acc.checked_mul(10)?.checked_add((d - b'0') as i64)
+                })?;
+                b"MIDNSHP=X".contains(&op).then_some((n, op))
+            })
+            .flatten();
+        rest = if run.is_some() {
+            &rest[ndigits + 1..]
+        } else {
+            &[]
+        };
+        Some(run)
+    })
+}
+
+/// Whether a CIGAR field is well formed: `*` or a non-empty sequence of valid runs.
+pub fn is_valid_cigar(cigar: &str) -> bool {
+    cigar == "*" || (!cigar.is_empty() && cigar_ops(cigar).all(|r| r.is_some()))
+}
+
 /// CIGAR match size (mirrors `matchSize'`): sum of run lengths for the operations that consume
 /// read bases. `M`/`=`/`X` always count; `S` counts when `include_soft`; `I` counts when
-/// `include_i`. An empty CIGAR is 0; a malformed one is a `DataError`.
+/// `include_i`. An empty CIGAR is 0; a malformed one (including `*`) is a `DataError`.
 pub fn match_size_cigar(include_i: bool, include_soft: bool, cigar: &str) -> NgResult<i64> {
-    let mut rest = cigar;
+    let err = || {
+        NgError::new(
+            NgErrorType::DataError,
+            format!("could not parse cigar '{cigar}'"),
+        )
+    };
     let mut total = 0i64;
-    while !rest.is_empty() {
-        let (n, after) = read_int(rest).ok_or_else(|| {
-            NgError::new(
-                NgErrorType::DataError,
-                format!("could not parse cigar '{cigar}'"),
-            )
-        })?;
-        let code = after.as_bytes().first().copied().ok_or_else(|| {
-            NgError::new(
-                NgErrorType::DataError,
-                format!("could not parse cigar '{cigar}'"),
-            )
-        })?;
+    for run in cigar_ops(cigar) {
+        let (n, code) = run.ok_or_else(err)?;
         let add = match code {
             b'M' | b'=' | b'X' => n,
             b'S' if include_soft => n,
             b'I' if include_i => n,
             _ => 0,
         };
-        total += add;
-        rest = &after[1..];
+        total = total.checked_add(add).ok_or_else(err)?;
     }
     Ok(total)
 }
@@ -192,6 +220,12 @@ pub fn parse_sam_line(line: &str) -> NgResult<SamLine> {
     let (pos, r) = read_int_tab(r).ok_or_else(|| err(line))?;
     let (mapq, r) = read_int_tab(r).ok_or_else(|| err(line))?;
     let (cigar, r) = take_tab(r).ok_or_else(|| err(line))?;
+    if !is_valid_cigar(cigar) {
+        return Err(NgError::new(
+            NgErrorType::DataError,
+            format!("Invalid CIGAR string {cigar:?} in sam line {line:?}"),
+        ));
+    }
     let (rnext, r) = take_tab(r).ok_or_else(|| err(line))?;
     let (pnext, r) = read_int_tab(r).ok_or_else(|| err(line))?;
     let (tlen, r) = read_int_tab(r).ok_or_else(|| err(line))?;
@@ -242,10 +276,11 @@ fn take_tab_opt(input: &str) -> (&str, &str) {
     }
 }
 
-/// `readIntTab`: read an integer then drop the following byte (the field separator).
+/// `readIntTab`: read an integer field, which must be followed by the tab separator (so `12x` or
+/// `0x10` are rejected rather than silently truncated), and drop that tab.
 fn read_int_tab(input: &str) -> Option<(i64, &str)> {
     let (n, rest) = read_int(input)?;
-    Some((n, rest.get(1..).unwrap_or("")))
+    Some((n, rest.strip_prefix('\t')?))
 }
 
 /// Read a leading (optionally signed) integer, mirroring `B8.readInt`. Returns the value and the
@@ -255,7 +290,8 @@ fn read_int(input: &str) -> Option<(i64, &str)> {
     Some((val, &input[i..]))
 }
 
-/// [`read_int`] on bytes: the value and the index of the first byte after the integer.
+/// [`read_int`] on bytes: the value and the index of the first byte after the integer. A value
+/// that does not fit an `i64` is `None` (not silently wrapped).
 fn read_int_bytes(bytes: &[u8]) -> Option<(i64, usize)> {
     let mut i = 0;
     let neg = match bytes.first() {
@@ -270,15 +306,22 @@ fn read_int_bytes(bytes: &[u8]) -> Option<(i64, usize)> {
         _ => false,
     };
     let start = i;
+    // Accumulate towards the sign so that `i64::MIN` (whose magnitude exceeds `i64::MAX`) parses.
     let mut val: i64 = 0;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
-        val = val * 10 + (bytes[i] - b'0') as i64;
+        let d = (bytes[i] - b'0') as i64;
+        val = val.checked_mul(10)?;
+        val = if neg {
+            val.checked_sub(d)?
+        } else {
+            val.checked_add(d)?
+        };
         i += 1;
     }
     if i == start {
         return None;
     }
-    Some((if neg { -val } else { val }, i))
+    Some((val, i))
 }
 
 /// A streaming reader over the *text* of a SAM/BAM file: transparently decompresses gzip
@@ -1054,5 +1097,60 @@ mod tests {
         std::fs::remove_file(&path).ok();
         // 1 header + 10 groups = 11 items.
         assert_eq!(n, vec![4, 4, 3]);
+    }
+
+    #[test]
+    fn malformed_optional_tags_do_not_panic() {
+        let with_extra = |extra: &str| {
+            parse_sam_line(&format!("r\t0\tg\t1\t60\t4M\t*\t0\t0\tACGT\tIIII\t{extra}")).unwrap()
+        };
+        assert_eq!(with_extra("NM:i").int_tag("NM"), None);
+        assert_eq!(with_extra("NM:i:").int_tag("NM"), None);
+        assert_eq!(with_extra("NMxix3").int_tag("NM"), None);
+        assert_eq!(with_extra("NM:i:3x").int_tag("NM"), None);
+        assert_eq!(with_extra("NM:Z:3").int_tag("NM"), None);
+        assert_eq!(with_extra("éé:i:3").int_tag("NM"), None);
+        assert_eq!(with_extra("NM:i:99999999999999999999").int_tag("NM"), None);
+        assert_eq!(with_extra("XA:Z:x\tNM:i:-3").int_tag("NM"), Some(-3));
+        assert!(with_extra("NM:i").match_identity(false).is_err());
+    }
+
+    #[test]
+    fn malformed_mandatory_fields_are_rejected() {
+        let line = |flag: &str, cigar: &str| {
+            parse_sam_line(&format!(
+                "r\t{flag}\tg\t1\t60\t{cigar}\t*\t0\t0\tACGT\tIIII"
+            ))
+        };
+        assert!(line("0", "4M").is_ok());
+        assert!(line("0", "*").is_ok());
+        assert!(line("0x10", "4M").is_err());
+        assert!(line("16 ", "4M").is_err());
+        assert!(line("99999999999999999999", "4M").is_err());
+        for cigar in [
+            "",
+            "4",
+            "M",
+            "4Q",
+            "-4M",
+            "4M3",
+            "4M*",
+            "4é",
+            "99999999999999999999M",
+        ] {
+            assert!(line("0", cigar).is_err(), "{cigar:?} should be rejected");
+        }
+        // The full i64 range is accepted.
+        let l = parse_sam_line("r\t0\tg\t1\t60\t*\t*\t0\t-9223372036854775808\t*\t*").unwrap();
+        assert_eq!(l.tlen, i64::MIN);
+    }
+
+    #[test]
+    fn match_size_rejects_bad_cigars() {
+        assert_eq!(match_size_cigar(true, true, "").unwrap(), 0);
+        assert_eq!(match_size_cigar(true, true, "2S3M1I4D").unwrap(), 6);
+        for cigar in ["*", "4é", "3Z", "M", "9223372036854775807M1M"] {
+            assert!(match_size_cigar(true, true, cigar).is_err(), "{cigar:?}");
+        }
     }
 }

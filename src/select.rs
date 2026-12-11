@@ -215,8 +215,30 @@ pub struct FilterOptions {
     pub use_newer: bool,
 }
 
+/// Match size used by the filter tests: a record without an alignment (CIGAR `*`) has match size
+/// 0 and so fails any minimum. Every other CIGAR was validated when the line was parsed, so an
+/// error here is a genuine data error and is reported rather than treated as 0.
+fn filter_match_size(s: &SamLine, use_newer: bool) -> NgResult<i64> {
+    if s.cigar == "*" {
+        Ok(0)
+    } else {
+        s.match_size(use_newer)
+    }
+}
+
+/// Match identity used by the filter tests. A record with no alignment to measure (CIGAR `*`, or
+/// unmapped without an `NM` tag) has identity 0. An aligned record without an `NM` tag is an
+/// error: treating it as identity 0 would silently discard (or, with `reverse`, keep) it.
+fn filter_identity(s: &SamLine, use_newer: bool) -> NgResult<f64> {
+    if s.cigar == "*" || (!s.is_aligned() && s.int_tag("NM").is_none()) {
+        Ok(0.0)
+    } else {
+        s.match_identity(use_newer)
+    }
+}
+
 /// Apply a `.filter(...)` to a group of records (mirrors `applySelect`).
-pub fn apply_filter(opts: &FilterOptions, group: Vec<SamLine>) -> Vec<SamLine> {
+pub fn apply_filter(opts: &FilterOptions, group: Vec<SamLine>) -> NgResult<Vec<SamLine>> {
     if opts.max_trim == -1 {
         apply_filter_no_trim(opts, group)
     } else {
@@ -225,55 +247,41 @@ pub fn apply_filter(opts: &FilterOptions, group: Vec<SamLine>) -> Vec<SamLine> {
             max_trim: -1,
             ..*opts
         };
-        let filtered = apply_filter_no_trim(&no_trim_opts, group);
+        let filtered = apply_filter_no_trim(&no_trim_opts, group)?;
         let (g1, g2, gs) = split3(&filtered);
-        let s1 = seq_size(&g1);
-        let s2 = seq_size(&g2);
-        let ss = seq_size(&gs);
-        let ok_trim = |seqlen: i64, s: &SamLine| -> bool {
-            seqlen - s.match_size(opts.use_newer).unwrap_or(0) <= opts.max_trim
-        };
-        match opts.action {
-            FilterAction::Drop => {
-                let mut out = Vec::new();
-                out.extend(g1.into_iter().filter(|s| ok_trim(s1, s)));
-                out.extend(g2.into_iter().filter(|s| ok_trim(s2, s)));
-                out.extend(gs.into_iter().filter(|s| ok_trim(ss, s)));
-                out
-            }
-            FilterAction::Unmatch => {
-                let mut out = Vec::new();
-                out.extend(g1.into_iter().map(|s| unmatch_unless(ok_trim(s1, &s), s)));
-                out.extend(g2.into_iter().map(|s| unmatch_unless(ok_trim(s2, &s), s)));
-                out.extend(gs.into_iter().map(|s| unmatch_unless(ok_trim(ss, &s), s)));
-                out
+        let sizes = [seq_size(&g1), seq_size(&g2), seq_size(&gs)];
+        let mut out = Vec::new();
+        for (g, seqlen) in [g1, g2, gs].into_iter().zip(sizes) {
+            for s in g {
+                let ok_trim = seqlen - filter_match_size(&s, opts.use_newer)? <= opts.max_trim;
+                match opts.action {
+                    FilterAction::Drop if ok_trim => out.push(s),
+                    FilterAction::Drop => {}
+                    FilterAction::Unmatch => out.push(unmatch_unless(ok_trim, s)),
+                }
             }
         }
+        Ok(out)
     }
 }
 
-fn apply_filter_no_trim(opts: &FilterOptions, group: Vec<SamLine>) -> Vec<SamLine> {
-    let raw_test = |s: &SamLine| -> bool {
-        let ok_id =
-            opts.min_id < 0.0 || s.match_identity(opts.use_newer).unwrap_or(0.0) >= opts.min_id;
+fn apply_filter_no_trim(opts: &FilterOptions, group: Vec<SamLine>) -> NgResult<Vec<SamLine>> {
+    let raw_test = |s: &SamLine| -> NgResult<bool> {
+        let ok_id = opts.min_id < 0.0 || filter_identity(s, opts.use_newer)? >= opts.min_id;
         let ok_size = opts.min_match_size == -1
-            || s.match_size(opts.use_newer).unwrap_or(0) >= opts.min_match_size;
-        ok_id && ok_size
+            || filter_match_size(s, opts.use_newer)? >= opts.min_match_size;
+        Ok(ok_id && ok_size)
     };
-    let pass = |s: &SamLine| -> bool {
-        if opts.reverse {
-            !raw_test(s)
-        } else {
-            raw_test(s)
+    let mut out = Vec::with_capacity(group.len());
+    for s in group {
+        let pass = raw_test(&s)? != opts.reverse;
+        match opts.action {
+            FilterAction::Drop if pass => out.push(s),
+            FilterAction::Drop => {}
+            FilterAction::Unmatch => out.push(unmatch_unless(pass, s)),
         }
-    };
-    match opts.action {
-        FilterAction::Drop => group.into_iter().filter(&pass).collect(),
-        FilterAction::Unmatch => group
-            .into_iter()
-            .map(|s| unmatch_unless(pass(&s), s))
-            .collect(),
     }
+    Ok(out)
 }
 
 fn unmatch_unless(cond: bool, s: SamLine) -> SamLine {
@@ -400,7 +408,7 @@ mod tests {
         };
         let keep = line("a\t0\tg\t1\t0\t124M\t=\t1\t0\tA\tI\tNM:i:1");
         let dropped = line("a\t0\t*\t0\t0\t*\t*\t0\t0\tA\tI\tNM:i:0"); // cigar * -> id 0
-        let out = apply_filter(&opts, vec![keep.clone(), dropped]);
+        let out = apply_filter(&opts, vec![keep.clone(), dropped]).unwrap();
         assert_eq!(out, vec![keep]);
     }
 
@@ -420,5 +428,40 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].cigar, "19S48M");
         assert!(out[0].has_sequence());
+    }
+
+    #[test]
+    fn filter_reports_missing_nm_on_aligned_records() {
+        let opts = FilterOptions {
+            min_id: 0.97,
+            min_match_size: -1,
+            max_trim: -1,
+            reverse: false,
+            action: FilterAction::Drop,
+            use_newer: false,
+        };
+        // An unmapped record has no alignment to measure: it fails, as before.
+        let unmapped = line("a\t4\t*\t0\t0\t*\t*\t0\t0\tA\tI");
+        assert_eq!(apply_filter(&opts, vec![unmapped]).unwrap(), vec![]);
+        // An aligned record without NM cannot be tested: an error, not a silent drop.
+        let no_nm = line("a\t0\tg\t1\t0\t1M\t=\t1\t0\tA\tI");
+        let err = apply_filter(&opts, vec![no_nm.clone()]).unwrap_err();
+        assert!(err.to_string().contains("Could not get NM tag"));
+        let reversed = FilterOptions {
+            reverse: true,
+            ..opts
+        };
+        assert!(apply_filter(&reversed, vec![no_nm.clone()]).is_err());
+        // The size test alone does not need NM.
+        let size_only = FilterOptions {
+            min_id: -1.0,
+            min_match_size: 1,
+            max_trim: 0,
+            ..opts
+        };
+        assert_eq!(
+            apply_filter(&size_only, vec![no_nm.clone()]).unwrap(),
+            vec![no_nm]
+        );
     }
 }

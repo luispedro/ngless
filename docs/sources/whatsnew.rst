@@ -32,6 +32,21 @@ stream it instead.
   (previously, one system call per line). On 2 million read pairs with ``-j8``,
   bwa went from 93 to 86 seconds and minimap2 from 38 to 33 seconds.
 
+**Input validation:** malformed FASTQ and SAM input is now reported as an error
+(naming the offending record) instead of being accepted or crashing NGLess.
+
+* FASTQ records must have a header starting with ``@``, a separator line
+  starting with ``+``, a sequence of printable characters, and quality
+  characters that are valid for the encoding. Previously, for example, a quality
+  line of spaces with ``encoding={64}`` crashed NGLess when computing the
+  quality statistics, and records with broken header or separator lines were
+  silently accepted.
+* SAM records must have valid integer fields and CIGAR strings. Malformed
+  optional tags (such as ``NM:i`` with no value) no longer crash ``filter``.
+* ``filter(min_identity_pc=...)`` now reports an error for an aligned read
+  without an ``NM`` tag (whose identity cannot be computed), instead of
+  silently treating it as identity 0. See :doc:`backwards`.
+
 Version 1.6.2
 -------------
 

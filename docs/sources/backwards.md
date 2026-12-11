@@ -24,6 +24,15 @@ declare `ngless "1.6"` to run.
   `select` wrote such lines back with an empty `QUAL` column followed by the
   qualities. SAM files produced by mappers always include optional fields and
   are not affected.
+- Malformed input is an error (since NGLess 1.7), so results are not silently
+  computed from data NGLess cannot interpret. FASTQ records must start with an
+  `@` header line and have a `+` separator line, and their quality characters
+  must be valid for the encoding (`!` to `~` for Sanger, `;` to `~` for Solexa);
+  SAM records must have valid integer fields and CIGAR strings. Previously,
+  some of these inputs were accepted and others crashed NGLess. Also,
+  `filter(min_identity_pc=...)` fails on an aligned read without an `NM` tag:
+  before, its identity was taken to be 0, so it was silently dropped (or kept,
+  with `reverse=True`). Mappers (bwa, minimap2) always output the `NM` tag.
 - The deprecated `strand` argument to `count()` was removed (use `sense`).
 - `import "motus"` and `import "soap"` are rejected (use the [external mOTUs
   module](motus3.md) with `local import`).

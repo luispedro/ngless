@@ -1,0 +1,5 @@
+ngless '1.6'
+input = fastq('sample.fq', encoding={64})
+input = preprocess(input) using |read|:
+    read = substrim(read, min_quality=20)
+write(input, ofile='output.fq')

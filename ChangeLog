@@ -26,6 +26,19 @@ Unreleased
 	* `map()` is faster: the reads are now sent to the mapper (bwa or minimap2)
 	in large buffered writes instead of one system call per line. On 2M read
 	pairs with `-j8`: bwa 93s -> 86s; minimap2 38s -> 33s.
+	* Malformed FASTQ and SAM input is now rejected with a data error (naming
+	the record) instead of being accepted or crashing NGLess. FASTQ: the header
+	must start with `@`, the separator with `+`, the sequence must be printable
+	ASCII and every quality character must be valid for the encoding (e.g.,
+	spaces with `encoding={64}` used to crash when computing quality
+	statistics). SAM: integer fields must be followed by a tab and fit 64 bits,
+	CIGAR strings must be valid and malformed optional tags (e.g., `NM:i` with
+	no value) no longer crash `filter`. Encoding detection now picks Sanger when
+	the lowest quality character is `:`, which would be quality -6 as Solexa.
+	* `filter(min_identity_pc=...)` (in `select`) now fails with a data error on
+	an aligned read that has no `NM` tag, instead of silently treating its
+	identity as 0 (dropping it, or keeping it with `reverse=True`). Unmapped
+	reads still fail the test as before.
 
 Version 1.6.2 2026-12-08 by luispedro
 

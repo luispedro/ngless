@@ -5375,7 +5375,7 @@ fn execute_method(
             Ok(NGLessObject::MappedRead(select::apply_filter(
                 &opts,
                 samlines.clone(),
-            )))
+            )?))
         }
         ("some_match", NGLessObject::MappedRead(samlines)) => {
             let target = match _arg {

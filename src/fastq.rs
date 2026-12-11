@@ -285,9 +285,101 @@ pub fn fq_encode_into(enc: FastQEncoding, sr: &ShortRead, out: &mut Vec<u8>) {
     out.push(b'\n');
 }
 
+/// Highest valid quality byte (`~`); FASTQ qualities are printable ASCII.
+const MAX_QUALITY_BYTE: u8 = b'~';
+
+/// Lowest valid quality byte for an encoding: printable (`!`) and decoding to a quality no lower
+/// than [`MIN_QUALITY_VALUE`] (so `;` for Solexa, whose lowest quality is -5).
+fn min_quality_byte(enc: FastQEncoding) -> u8 {
+    (enc.offset() + MIN_QUALITY_VALUE as i32).max(b'!' as i32) as u8
+}
+
+/// A line quoted for an error message, truncated so a binary or very long line stays readable.
+fn quote_line(line: &str) -> String {
+    const MAX: usize = 60;
+    match line.char_indices().nth(MAX) {
+        Some((ix, _)) => format!("{:?}...", &line[..ix]),
+        None => format!("{line:?}"),
+    }
+}
+
+fn malformed_record(header: &str, msg: String) -> NgError {
+    NgError::new(
+        NgErrorType::DataError,
+        format!("Malformed FastQ record {}: {msg}", quote_line(header)),
+    )
+}
+
+/// Validate and decode one 4-line FASTQ record. This is shared by every decoder ([`fq_decode`],
+/// [`FastqReader`] and [`RawFastqRecords`]) so they accept and reject exactly the same input:
+/// the header must start with `@`, the separator with `+`, the sequence must be printable ASCII
+/// of the same length as the quality line, and every quality byte must be valid for `enc`.
+fn decode_record(
+    enc: FastQEncoding,
+    header: &str,
+    rseq: &str,
+    plus: &str,
+    rqs: &str,
+) -> NgResult<ShortRead> {
+    if !header.starts_with('@') {
+        return Err(malformed_record(
+            header,
+            "header line does not start with '@'".to_string(),
+        ));
+    }
+    if !plus.starts_with('+') {
+        return Err(malformed_record(
+            header,
+            format!(
+                "separator line {} does not start with '+'",
+                quote_line(plus)
+            ),
+        ));
+    }
+    if rseq.len() != rqs.len() {
+        return Err(NgError::new(
+            NgErrorType::DataError,
+            format!(
+                "Length of quality line is not the same as sequence (in FastQ record {})",
+                quote_line(header)
+            ),
+        ));
+    }
+    if let Some(&b) = rseq.as_bytes().iter().find(|b| !b.is_ascii_graphic()) {
+        return Err(malformed_record(
+            header,
+            format!("sequence contains invalid character {:?}", b as char),
+        ));
+    }
+    let qb = rqs.as_bytes();
+    let (lo, hi) = qb
+        .iter()
+        .fold((u8::MAX, u8::MIN), |(lo, hi), &b| (lo.min(b), hi.max(b)));
+    let min_byte = min_quality_byte(enc);
+    if !qb.is_empty() && (lo < min_byte || hi > MAX_QUALITY_BYTE) {
+        let bad = *qb
+            .iter()
+            .find(|&&b| b < min_byte || b > MAX_QUALITY_BYTE)
+            .unwrap();
+        return Err(malformed_record(
+            header,
+            format!(
+                "quality character {:?} (byte {bad}) is outside the valid range {:?} to {:?} for \
+                 the {} encoding",
+                bad as char,
+                min_byte as char,
+                MAX_QUALITY_BYTE as char,
+                enc.name()
+            ),
+        ));
+    }
+    let offset = enc.offset();
+    let qualities = qb.iter().map(|&b| (b as i32 - offset) as i8).collect();
+    Ok(ShortRead::new(header, rseq, qualities))
+}
+
 /// Decode FASTQ text into reads (mirrors `fqDecodeVector`/`fqDecodeC`).
 pub fn fq_decode(enc: FastQEncoding, text: &str) -> NgResult<Vec<ShortRead>> {
-    let offset = enc.offset();
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() % 4 != 0 {
         return Err(NgError::new(
@@ -297,17 +389,7 @@ pub fn fq_decode(enc: FastQEncoding, text: &str) -> NgResult<Vec<ShortRead>> {
     }
     let mut out = Vec::with_capacity(lines.len() / 4);
     for chunk in lines.chunks(4) {
-        let rid = chunk[0];
-        let rseq = chunk[1];
-        let rqs = chunk[3];
-        if rseq.len() != rqs.len() {
-            return Err(NgError::new(
-                crate::errors::NgErrorType::DataError,
-                "Length of quality line is not the same as sequence",
-            ));
-        }
-        let qualities = rqs.bytes().map(|b| (b as i32 - offset) as i8).collect();
-        out.push(ShortRead::new(rid, rseq, qualities));
+        out.push(decode_record(enc, chunk[0], chunk[1], chunk[2], chunk[3])?);
     }
     Ok(out)
 }
@@ -336,20 +418,16 @@ fn read_norm_line<R: BufRead>(reader: &mut R) -> NgResult<Option<String>> {
 }
 
 /// A lazy, bounded-memory iterator over the FASTQ records of a reader (mirrors a streaming
-/// `fqDecodeC`). Reads four lines per record; the `+` line is ignored, as in [`fq_decode`].
-/// When fully consumed it reproduces `fq_decode`'s validation: a clean EOF at a record
-/// boundary ends the iterator, 1–3 leftover lines yield the "not a multiple of 4" error, and a
-/// sequence/quality length mismatch yields the same error as the whole-file decoder.
+/// `fqDecodeC`). Reads four lines per record. When fully consumed it reproduces `fq_decode`'s
+/// validation: a clean EOF at a record boundary ends the iterator, 1–3 leftover lines yield the
+/// "not a multiple of 4" error, and each record is validated as in the whole-file decoder.
 pub struct FastqReader<R: BufRead> {
     reader: R,
-    offset: i32,
+    enc: FastQEncoding,
 }
 
 pub fn fastq_records<R: BufRead>(reader: R, enc: FastQEncoding) -> FastqReader<R> {
-    FastqReader {
-        reader,
-        offset: enc.offset(),
-    }
+    FastqReader { reader, enc }
 }
 
 impl<R: BufRead> Iterator for FastqReader<R> {
@@ -378,7 +456,7 @@ impl<R: BufRead> Iterator for FastqReader<R> {
             Ok(l) => l,
             Err(e) => return Some(Err(e)),
         };
-        let _plus = match next_line() {
+        let plus = match next_line() {
             Ok(l) => l,
             Err(e) => return Some(Err(e)),
         };
@@ -386,17 +464,7 @@ impl<R: BufRead> Iterator for FastqReader<R> {
             Ok(l) => l,
             Err(e) => return Some(Err(e)),
         };
-        if rseq.len() != rqs.len() {
-            return Some(Err(NgError::new(
-                NgErrorType::DataError,
-                "Length of quality line is not the same as sequence",
-            )));
-        }
-        let qualities = rqs
-            .bytes()
-            .map(|b| (b as i32 - self.offset) as i8)
-            .collect();
-        Some(Ok(ShortRead::new(&header, &rseq, qualities)))
+        Some(decode_record(self.enc, &header, &rseq, &plus, &rqs))
     }
 }
 
@@ -424,7 +492,7 @@ impl RawFastqChunk {
         RawFastqRecords {
             data: &self.data,
             lines_left: self.n_lines,
-            offset: enc.offset(),
+            enc,
         }
     }
 }
@@ -488,7 +556,7 @@ impl<R: BufRead> Iterator for RawFastqChunks<R> {
 pub struct RawFastqRecords<'a> {
     data: &'a [u8],
     lines_left: usize,
-    offset: i32,
+    enc: FastQEncoding,
 }
 
 impl<'a> RawFastqRecords<'a> {
@@ -538,19 +606,12 @@ impl Iterator for RawFastqRecords<'_> {
                 "Number of input lines in FastQ file is not a multiple of 4",
             )));
         }
-        let [header, rseq, _plus, rqs] = lines;
-        if rseq.len() != rqs.len() {
+        let [header, rseq, plus, rqs] = lines;
+        let rec = decode_record(self.enc, header, rseq, plus, rqs);
+        if rec.is_err() {
             self.lines_left = 0;
-            return Some(Err(NgError::new(
-                NgErrorType::DataError,
-                "Length of quality line is not the same as sequence",
-            )));
         }
-        let qualities = rqs
-            .bytes()
-            .map(|b| (b as i32 - self.offset) as i8)
-            .collect();
-        Some(Ok(ShortRead::new(header, rseq, qualities)))
+        Some(rec)
     }
 }
 
@@ -685,7 +746,7 @@ pub fn detect_encoding_stream<R: BufRead>(mut reader: R) -> NgResult<FastQEncodi
                 format!("No known encodings with chars < 33 (Yours was {minv})."),
             ));
         }
-        if minv < 58 {
+        if minv < min_quality_byte(FastQEncoding::Solexa) {
             return Ok(FastQEncoding::Sanger);
         }
         if maxv >= 33 + 45 {
@@ -697,7 +758,8 @@ pub fn detect_encoding_stream<R: BufRead>(mut reader: R) -> NgResult<FastQEncodi
 
 /// Guess the FASTQ quality encoding from the quality lines, mirroring `encodingFor`
 /// (Interpretation/FastQ.hs). Scans 4-line records tracking the min/max quality byte:
-/// any byte `< 33` is an error; a min byte `< 58` means Sanger; a max byte `>= 78` means
+/// any byte `< 33` is an error; a min byte `< 59` means Sanger (a lower byte
+/// would decode to a Solexa quality below -5); a max byte `>= 78` means
 /// Solexa; otherwise the heuristic is inconclusive and defaults to Sanger.
 pub fn detect_encoding(text: &str) -> NgResult<FastQEncoding> {
     let lines: Vec<&str> = text.lines().collect();
@@ -719,7 +781,7 @@ pub fn detect_encoding(text: &str) -> NgResult<FastQEncoding> {
                 format!("No known encodings with chars < 33 (Yours was {minv})."),
             ));
         }
-        if minv < 58 {
+        if minv < min_quality_byte(FastQEncoding::Solexa) {
             return Ok(FastQEncoding::Sanger);
         }
         if maxv >= 33 + 45 {
@@ -893,9 +955,9 @@ mod tests {
 
     fn reads3() -> Vec<ShortRead> {
         vec![
-            ShortRead::new("x", "acttg", vec![35, 16, 34, 34, 24]),
-            ShortRead::new("y", "catgt", vec![33, 17, 25, 37, 18]),
-            ShortRead::new("z", "ccggg", vec![32, 16, 20, 32, 17]),
+            ShortRead::new("@x", "acttg", vec![35, 16, 34, 34, 24]),
+            ShortRead::new("@y", "catgt", vec![33, 17, 25, 37, 18]),
+            ShortRead::new("@z", "ccggg", vec![32, 16, 20, 32, 17]),
         ]
     }
 
@@ -909,7 +971,7 @@ mod tests {
         // Build an input with sequence "acttg" appearing 3 times (headers a/b/c), "catgt"
         // twice (d/e) and "ccggg" once (f).
         let enc = FastQEncoding::Sanger;
-        let mk = |h: &str, s: &str| ShortRead::new(h, s, vec![35; s.len()]);
+        let mk = |h: &str, s: &str| ShortRead::new(&format!("@{h}"), s, vec![35; s.len()]);
         let input: Vec<ShortRead> = vec![
             mk("a", "acttg"),
             mk("b", "acttg"),
@@ -935,15 +997,15 @@ mod tests {
         };
 
         // max_copies=1: one of each distinct sequence, first occurrence in input order.
-        let one: Vec<String> = run(1).iter().map(|r| r.header.clone()).collect();
+        let one: Vec<String> = run(1).iter().map(|r| r.header[1..].to_string()).collect();
         assert_eq!(one, vec!["a", "d", "f"]);
 
         // max_copies=2: up to two per sequence, in input order.
-        let two: Vec<String> = run(2).iter().map(|r| r.header.clone()).collect();
+        let two: Vec<String> = run(2).iter().map(|r| r.header[1..].to_string()).collect();
         assert_eq!(two, vec!["a", "b", "d", "e", "f"]);
 
         // max_copies large enough keeps everything unchanged.
-        let all: Vec<String> = run(10).iter().map(|r| r.header.clone()).collect();
+        let all: Vec<String> = run(10).iter().map(|r| r.header[1..].to_string()).collect();
         assert_eq!(all, vec!["a", "b", "d", "c", "e", "f"]);
     }
 
@@ -959,12 +1021,12 @@ mod tests {
 
     #[test]
     fn detect_encoding_cases() {
-        // A min byte < 58 ('#' = 35) => Sanger.
+        // A min byte < 59 ('#' = 35) => Sanger.
         assert_eq!(
             detect_encoding("@r\nAC\n+\n#I\n").unwrap(),
             FastQEncoding::Sanger
         );
-        // min >= 58 and a max byte >= 78 ('W' = 87) => Solexa (e.g. the low_quality sample).
+        // min >= 59 and a max byte >= 78 ('W' = 87) => Solexa (e.g. the low_quality sample).
         assert_eq!(
             detect_encoding("@r\nGTCAGGACAAT\n+\n<=>?@ABCAWA\n").unwrap(),
             FastQEncoding::Solexa
@@ -1328,5 +1390,71 @@ mod tests {
                 assert_eq!(out, fq_encode(enc, r).into_bytes());
             }
         }
+    }
+
+    /// Decode `text` with all three decoders (whole-file, streaming and block-wise), checking that
+    /// they agree, and return the whole-file result.
+    fn decode_all(enc: FastQEncoding, text: &str) -> Result<Vec<ShortRead>, String> {
+        let whole = fq_decode(enc, text).map_err(|e| e.message);
+        let streaming: Result<Vec<_>, _> = fastq_records(text.as_bytes(), enc)
+            .collect::<NgResult<_>>()
+            .map_err(|e| e.message);
+        let mut chunked = Vec::new();
+        for chunk in raw_fastq_chunks(text.as_bytes(), 1) {
+            chunked.extend(chunk.unwrap().records(enc));
+        }
+        let chunked: Result<Vec<_>, _> = chunked
+            .into_iter()
+            .collect::<NgResult<_>>()
+            .map_err(|e| e.message);
+        assert_eq!(whole, streaming);
+        assert_eq!(whole, chunked);
+        whole
+    }
+
+    #[test]
+    fn malformed_records_are_rejected() {
+        let sanger = FastQEncoding::Sanger;
+        let solexa = FastQEncoding::Solexa;
+        let err = |enc, text| decode_all(enc, text).unwrap_err();
+
+        assert!(err(sanger, "not-a-header\nACGT\n+\nIIII\n").contains("does not start with '@'"));
+        assert!(err(sanger, "@r\nACGT\nnot-a-plus\nIIII\n").contains("does not start with '+'"));
+        assert!(err(sanger, "@r\nAC T\n+\nIIII\n").contains("invalid character"));
+        // A non-ASCII sequence would otherwise panic when sliced by the trimming functions.
+        assert!(err(sanger, "@r\nAé\n+\nIII\n").contains("invalid character"));
+        // Spaces under the 64 offset decode to -32: rejected instead of panicking in QC stats.
+        assert!(err(solexa, "@r\nACGT\n+\n    \n").contains("outside the valid range"));
+        // ':' would decode to Solexa quality -6, below the lowest (-5).
+        assert!(err(solexa, "@r\nACGT\n+\nhh:h\n").contains("outside the valid range"));
+        assert!(err(sanger, "@r\nACGT\n+\nII\x7fI\n").contains("outside the valid range"));
+        assert!(err(sanger, "@r\nACGT\n+\nII I\n").contains("outside the valid range"));
+        // The error names the offending record.
+        assert!(err(sanger, "@good\nA\n+\nI\n@bad\nA\n+\n \n").contains("\"@bad\""));
+
+        // The extremes of each range are accepted, as is a separator that repeats the header.
+        let ok = decode_all(solexa, "@r\nACGT\n+r\n;;~~\n").unwrap();
+        assert_eq!(ok[0].qualities, vec![-5, -5, 62, 62]);
+        let ok = decode_all(sanger, "@r\nACGT\n+\n!!~~\n").unwrap();
+        assert_eq!(ok[0].qualities, vec![0, 0, 93, 93]);
+        // Every quality that decodes successfully can be counted in the QC histograms.
+        let mut acc = FastQStatsAcc::new();
+        acc.update(&ok[0]);
+        let _ = acc.finish();
+    }
+
+    #[test]
+    fn encoding_detection_never_picks_an_invalid_encoding() {
+        // Min byte ':' (58) would be Solexa quality -6, so the data is taken as Sanger.
+        let text = "@r\nACGT\n+\n::hh\n";
+        assert_eq!(detect_encoding(text).unwrap(), FastQEncoding::Sanger);
+        assert_eq!(
+            detect_encoding_stream(text.as_bytes()).unwrap(),
+            FastQEncoding::Sanger
+        );
+        assert_eq!(
+            detect_encoding("@r\nACGT\n+\n;;hh\n").unwrap(),
+            FastQEncoding::Solexa
+        );
     }
 }
