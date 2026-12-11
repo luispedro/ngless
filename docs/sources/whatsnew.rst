@@ -11,6 +11,10 @@ stream it instead.
 * Checking that the ``features`` requested from a ``functional_map`` exist
   (done before the script runs) now reads only the header of the map, instead of
   decompressing the whole file.
+* ``--subsample`` no longer loads each input FASTQ file into memory: it reads
+  only as far as needed for the sample (at most 25,000 reads per file). On a
+  1.5 GB gzipped file, this went from 20 seconds and 5.3 GB of memory to 0.1
+  seconds and 17 MB. The sampled reads are the same.
 
 Version 1.6.2
 -------------

@@ -144,26 +144,31 @@ fn build_single(m1: &str) -> String {
 
 /// Deterministically keep a 1/10 sample of FASTQ records (mirrors `drop90`/`performSubsample`):
 /// keep the first 4 of every 40 input lines (one record in ten), then take at most 100000 of the
-/// kept lines.
-fn subsample_text(text: &str) -> String {
-    // Mirror conduit's `CB.lines`: split on `\n` and drop a single trailing empty fragment.
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    if lines.last() == Some(&"") {
-        lines.pop();
-    }
-    let mut out = String::new();
+/// kept lines. Streams: stops reading as soon as the cap is reached. Lines are split on `\n` only
+/// (so any `\r` is kept) and every kept line is written with a trailing `\n`.
+fn subsample_stream<R: std::io::BufRead, W: std::io::Write>(
+    mut input: R,
+    mut out: W,
+) -> std::io::Result<()> {
+    const MAX_KEPT_LINES: usize = 100000;
+    let mut line = Vec::new();
     let mut kept = 0usize;
-    for (i, line) in lines.iter().enumerate() {
-        if i % 40 < 4 {
-            out.push_str(line);
-            out.push('\n');
-            kept += 1;
-            if kept >= 100000 {
-                break;
-            }
+    let mut i = 0usize;
+    while kept < MAX_KEPT_LINES {
+        line.clear();
+        if input.read_until(b'\n', &mut line)? == 0 {
+            break;
         }
+        if i % 40 < 4 {
+            if line.last() != Some(&b'\n') {
+                line.push(b'\n');
+            }
+            out.write_all(&line)?;
+            kept += 1;
+        }
+        i += 1;
     }
-    out
+    out.flush()
 }
 
 /// Tally one read-name group into the `aligned`/`unique` counters (the per-group body of
@@ -3123,15 +3128,16 @@ impl Interpreter {
         if !self.subsample {
             return Ok(path.to_string());
         }
-        let text = read_fastq_text(path)?;
-        let sampled = subsample_text(&text);
+        let input = crate::compression::open_read(path)?;
         let out = self.new_temp_path("subsampled.", "fq")?;
-        std::fs::write(&out, sampled).map_err(|e| {
-            NgError::new(
-                NgErrorType::SystemError,
-                format!("Could not write temp file {}: {e}", out.display()),
-            )
-        })?;
+        std::fs::File::create(&out)
+            .and_then(|f| subsample_stream(input, std::io::BufWriter::new(f)))
+            .map_err(|e| {
+                NgError::new(
+                    NgErrorType::SystemError,
+                    format!("Could not subsample {path} into {}: {e}", out.display()),
+                )
+            })?;
         Ok(out.to_string_lossy().into_owned())
     }
 
@@ -5887,11 +5893,50 @@ mod tests {
         for i in 0..20 {
             text.push_str(&format!("@r{i}\nACGT\n+\nIIII\n"));
         }
-        let out = subsample_text(&text);
+        let out = subsample(text.as_bytes());
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 8);
         assert_eq!(lines[0], "@r0");
         assert_eq!(lines[4], "@r10");
+    }
+
+    fn subsample(input: &[u8]) -> String {
+        let mut out = Vec::new();
+        subsample_stream(input, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn subsample_line_endings() {
+        assert_eq!(subsample(b""), "");
+        // A final line without a newline gets one; an empty line is a line.
+        assert_eq!(subsample(b"@r0\nACGT\n+\nII"), "@r0\nACGT\n+\nII\n");
+        assert_eq!(subsample(b"@r0\n\n"), "@r0\n\n");
+        // `\r` is not a line terminator and is kept.
+        assert_eq!(subsample(b"@r0\r\nA\r\n"), "@r0\r\nA\r\n");
+    }
+
+    #[test]
+    fn subsample_stops_at_cap() {
+        // 25,000 records are kept (100,000 lines); reading stops there, so the invalid bytes
+        // after record 249,999 (the last one sampled is record 249,990) are never reached.
+        struct Records(usize);
+        impl std::io::Read for Records {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0 >= 250_000 {
+                    return Err(std::io::Error::other("read past the cap"));
+                }
+                let rec = format!("@r{}\nACGT\n+\nIIII\n", self.0);
+                self.0 += 1;
+                buf[..rec.len()].copy_from_slice(rec.as_bytes());
+                Ok(rec.len())
+            }
+        }
+        let mut out = Vec::new();
+        subsample_stream(std::io::BufReader::new(Records(0)), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out.lines().count(), 100_000);
+        assert!(out.ends_with("@r249990\nACGT\n+\nIIII\n"));
     }
 
     fn run(text: &str) -> NgResult<()> {
