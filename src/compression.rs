@@ -12,6 +12,9 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use gzp::deflate::Gzip;
+use gzp::par::compress::{ParCompress, ParCompressBuilder};
+use gzp::ZWriter;
 
 use crate::errors::{NgError, NgErrorType, NgResult};
 
@@ -28,6 +31,42 @@ const XZ_LEVEL: u32 = 6;
 /// still removes most of the redundancy in FASTQ/SAM text. (The Haskell original used level 3 for
 /// these; we trade a little ratio for speed since the files never leave the run.)
 pub const INTERMEDIATE_ZSTD_LEVEL: i32 = 1;
+
+/// Block size for multi-threaded gzip output ([`StreamWriter`]). The input is cut into blocks of
+/// this size, each compressed independently on a worker thread. Larger blocks lose less ratio but
+/// buffer more memory: gzp queues up to 2 blocks per compression thread, per output file. On a
+/// paired-end `preprocess` at `-j8` (two gzip outputs, ~0.9 GB compressed), against the previous
+/// single-threaded encoder: 4 MB blocks were +0.06% in size and +~80 MB peak memory; 8 MB blocks
+/// +0.01% and +~420 MB. Changing this changes the compressed bytes (not the content).
+const GZIP_BLOCK_SIZE: usize = 4 << 20;
+
+/// A multi-threaded gzip encoder writing one standard (single-member) gzip stream to `w`, with
+/// `n_threads` compression threads cutting the input into `block_size`-byte blocks. The output
+/// bytes depend only on the input and `block_size`, never on `n_threads`.
+///
+/// Finish it with [`ZWriter::finish`] (as [`Encoder::finish`] does): dropping an unfinished,
+/// error-free `ParCompress` finishes it with an `unwrap()` that panics on an IO error. (After a
+/// `write`/`finish` has returned an error, gzp has already shut it down and `Drop` does nothing.)
+fn parallel_gzip<W: Write + Send + 'static>(
+    w: W,
+    n_threads: usize,
+    block_size: usize,
+) -> ParCompress<'static, Gzip, W> {
+    ParCompressBuilder::<Gzip>::new()
+        .buffer_size(block_size)
+        .expect("gzip block size is at least the 32 KB DEFLATE window")
+        .num_threads(n_threads.max(1))
+        .expect("at least one gzip compression thread")
+        .compression_level(gzp::Compression::default())
+        .from_writer(w)
+}
+
+fn gzp_err(e: gzp::GzpError) -> std::io::Error {
+    match e {
+        gzp::GzpError::Io(e) => e,
+        e => std::io::Error::other(e),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Compress {
@@ -429,7 +468,7 @@ impl Read for StreamReader {
 /// because each finalizes via a `finish(self)` that consumes the concrete type — unreachable
 /// through a trait object.
 enum Encoder {
-    Gzip(GzEncoder<BufWriter<File>>),
+    Gzip(ParCompress<'static, Gzip, BufWriter<File>>),
     Bzip2(bzip2::write::BzEncoder<BufWriter<File>>),
     Xz(xz2::write::XzEncoder<BufWriter<File>>),
     Zstd(zstd::stream::write::Encoder<'static, BufWriter<File>>),
@@ -447,7 +486,7 @@ impl Encoder {
 
     fn finish(self) -> std::io::Result<()> {
         match self {
-            Encoder::Gzip(w) => w.finish()?.flush(),
+            Encoder::Gzip(mut w) => ZWriter::finish(&mut w).map_err(gzp_err)?.flush(),
             Encoder::Bzip2(w) => w.finish()?.flush(),
             Encoder::Xz(w) => w.finish()?.flush(),
             Encoder::Zstd(w) => w.finish()?.flush(),
@@ -461,8 +500,10 @@ impl Encoder {
 /// Uncompressed output is written synchronously. For gzip/bzip2/zstd the (CPU-bound) compression
 /// runs on a **background thread** fed through a bounded channel, so the producing computation —
 /// e.g. `preprocess`'s parallel encode or a `map` output stream — overlaps with compression
-/// instead of blocking on it (mirrors Haskell's `asyncGzipTo`/`asyncZstdTo`). The compressed
-/// bytes themselves need not match NGLess's exactly; only the decompressed content does.
+/// instead of blocking on it (mirrors Haskell's `asyncGzipTo`/`asyncZstdTo`). gzip is further
+/// compressed in parallel by `--jobs` threads (see [`parallel_gzip`]); its bytes do not depend on
+/// the thread count. The compressed bytes themselves need not match NGLess's exactly; only the
+/// decompressed content does.
 /// [`StreamWriter::finish`] is mandatory: it closes the channel, joins the worker and surfaces
 /// any compression/IO error (and, for the compressed variants, dropping without finishing leaves
 /// a truncated file).
@@ -538,9 +579,11 @@ impl StreamWriter {
                     path: path.to_string(),
                 })
             }
-            Compress::Gzip => {
-                Encoder::Gzip(GzEncoder::new(BufWriter::new(f), Compression::default()))
-            }
+            Compress::Gzip => Encoder::Gzip(parallel_gzip(
+                BufWriter::new(f),
+                crate::parallel::n_threads(),
+                GZIP_BLOCK_SIZE,
+            )),
             Compress::Bzip2 => Encoder::Bzip2(bzip2::write::BzEncoder::new(
                 BufWriter::new(f),
                 bzip2::Compression::default(),
@@ -768,6 +811,36 @@ mod tests {
         stream_writer_round_trip("fq.bz2");
         stream_writer_round_trip("fq.xz");
         stream_writer_round_trip("fq.zst");
+    }
+
+    /// Multi-threaded gzip: the output spans several blocks, decompresses to the input as a
+    /// single gzip member (a plain, non-multi-member `GzDecoder` reads all of it), and its bytes
+    /// are the same whatever the thread count.
+    #[test]
+    fn parallel_gzip_is_one_stream_independent_of_threads() {
+        use std::io::Read;
+        // ~1.3 MB of FASTQ-like text over 64 KB blocks: ~20 blocks, the last one partial.
+        let mut payload = Vec::new();
+        for i in 0..20_000 {
+            payload.extend_from_slice(
+                format!("@read{i}\nACGTTGCA{}\n+\nIIIIJJJJ{}\n", i % 97, i % 89).as_bytes(),
+            );
+        }
+        let compress = |n_threads| {
+            let mut w = parallel_gzip(Vec::new(), n_threads, 64 << 10);
+            // Uneven writes, so block boundaries do not line up with write calls.
+            for chunk in payload.chunks(10_007) {
+                w.write_all(chunk).unwrap();
+            }
+            ZWriter::finish(&mut w).unwrap()
+        };
+        let one = compress(1);
+        assert_eq!(one, compress(4));
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(&one[..])
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, payload);
     }
 
     /// `open_read` (the background-thread `StreamReader` for compressed input) must deliver exactly

@@ -28,6 +28,11 @@ stream it instead.
   so its memory use does not grow with the number of samples or features.
   Merging 300 samples with 100,000 features each went from 20 seconds and 2.8 GB
   of memory to 2 seconds and 52 MB. The output is the same.
+* Writing gzip output (``.gz``) now uses multiple threads (``-j``). On a
+  paired-end sample with ``-j8``, preprocessing and writing gzipped reads went from
+  133 to about 75 seconds. Files are about 0.06% larger. The output is still a
+  standard gzip file with the same content, and the bytes do not depend on the
+  number of threads.
 * ``map`` is faster: the reads are sent to the mapper in large buffered writes
   (previously, one system call per line). On 2 million read pairs with ``-j8``,
   bwa went from 93 to 86 seconds and minimap2 from 38 to 33 seconds.

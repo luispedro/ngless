@@ -1,4 +1,9 @@
 Unreleased
+	* gzip output (`.gz`) is compressed with multiple threads (`-j`), in 4 MB
+	blocks joined into one standard gzip stream. On a paired-end `preprocess` with
+	`-j8`, the run went from 133s to 70-79s; files are 0.06% larger and peak
+	memory grew by ~80 MB. The compressed bytes change (not the content) and do
+	not depend on the number of threads.
 	* Checking a `count()` call that uses a `functional_map` (done before the
 	script runs, to report missing feature columns early) now reads only the
 	map's header instead of decompressing the whole file.

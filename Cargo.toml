@@ -11,9 +11,16 @@ repository = "https://github.com/ngless-toolkit/ngless"
 
 [dependencies]
 bzip2 = "0.6.1"
-# Transparent gzip read/write for FASTQ (`.fq.gz`). bzip2/zstd support arrives later.
+# Transparent gzip read/write for FASTQ (`.fq.gz`).
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 zstd = { version = "0.13.3", features = ["zstdmt"] }
+# Multi-threaded gzip output (pigz-style: the input is cut into blocks compressed in parallel and
+# joined into one standard gzip stream). Default features are off because they build C libraries
+# (libz-ng via cmake, libdeflate); `deflate_rust` keeps it pure Rust, and through feature
+# unification it compresses with the `zlib-rs` backend selected for `flate2` above. In this mode
+# the blocks are compressed independently (no 32 KB dictionary priming, which needs C zlib); with
+# large blocks that costs <0.1% in size.
+gzp = { version = "2.0.4", default-features = false, features = ["deflate_rust"] }
 # xz/lzma (`.xz`) transparent read/write, matching Haskell's XZCompression. The `static`
 # feature vendors and compiles liblzma from source instead of linking the system copy via
 # pkg-config; the latter injects `-L /usr/lib/x86_64-linux-gnu` into the link line, which
