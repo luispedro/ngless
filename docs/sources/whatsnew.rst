@@ -15,8 +15,10 @@ stream it instead.
   only as far as needed for the sample (at most 25,000 reads per file). On a
   1.5 GB gzipped file, this went from 20 seconds and 5.3 GB of memory to 0.1
   seconds and 17 MB. The sampled reads are the same.
-* ``map`` with ``mapper='minimap2'`` streams the reads to minimap2 instead of
-  loading them all into memory first.
+* ``map`` with ``mapper='minimap2'`` no longer holds the reads or minimap2's
+  output in memory: the reads are streamed to minimap2, and its output is sorted
+  on disk when it is large. On 2 million read pairs (1.5 GB of SAM), peak memory
+  went from 3.8 GB to 0.7 GB (what minimap2 itself uses). The output is the same.
 * ``map`` is faster: the reads are sent to the mapper in large buffered writes
   (previously, one system call per line). On 2 million read pairs with ``-j8``,
   bwa went from 93 to 86 seconds and minimap2 from 38 to 33 seconds.

@@ -872,6 +872,7 @@ impl MapperKind {
         extra_args: &[String],
         out_sam: &Path,
         total_reads: Option<u64>,
+        temp: &crate::tempfiles::TempFiles,
     ) -> NgResult<()> {
         match self {
             MapperKind::Bwa => {
@@ -879,7 +880,7 @@ impl MapperKind {
             }
             // minimap2 has no progress bar in the Haskell implementation, so the count is unused.
             MapperKind::Minimap2 => {
-                crate::minimap2::call_mapper(ref_index, rs, extra_args, out_sam)
+                crate::minimap2::call_mapper(ref_index, rs, extra_args, out_sam, temp)
             }
         }
     }
@@ -2038,7 +2039,14 @@ impl Interpreter {
     ) -> NgResult<PathBuf> {
         let out = self.new_temp_path("mapped_", "sam")?;
         let total_reads = self.readset_total_seqs(rs);
-        mapper.call_mapper(ref_index, rs, extra_args, &out, total_reads)?;
+        mapper.call_mapper(
+            ref_index,
+            rs,
+            extra_args,
+            &out,
+            total_reads,
+            &self.temp_files,
+        )?;
         Ok(out)
     }
 

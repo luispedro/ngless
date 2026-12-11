@@ -8,6 +8,11 @@ Unreleased
 	17 MB. The sampled reads are unchanged.
 	* `map(..., mapper='minimap2')` now streams the reads to minimap2 instead of
 	first loading them all into memory, and its output goes straight to disk.
+	* `map(..., mapper='minimap2')` sorts minimap2's output in bounded memory,
+	spilling to temporary files when it is large, instead of loading it all. On
+	2M read pairs (1.5 GB of SAM), peak memory went from 3.8 GB to 0.7 GB (now
+	minimap2's own) and the run is faster (33s -> 23-27s). The output is
+	unchanged.
 	* `map()` is faster: the reads are now sent to the mapper (bwa or minimap2)
 	in large buffered writes instead of one system call per line. On 2M read
 	pairs with `-j8`: bwa 93s -> 86s; minimap2 38s -> 33s.

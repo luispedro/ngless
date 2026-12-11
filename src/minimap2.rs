@@ -13,13 +13,28 @@
 //!   * mapping is done against the raw FASTA (`refIndex` in `callMapper`), not against the
 //!     pre-built `.mm2.idx`; the index existence check only gates index *creation*.
 //!   * minimap2's SAM output is *sorted* (header lines kept in order, then the alignment lines
-//!     sorted bytewise-ascending) before being written, mirroring `sortSam`.
+//!     sorted bytewise-ascending) before being written, mirroring `sortSam`. The sort is done in
+//!     bounded memory, spilling sorted runs to temporary files when the output is large (see
+//!     [`sort_sam_file`]).
 
-use std::path::Path;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::fs::File;
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
 use crate::errors::{NgError, NgErrorType, NgResult};
+use crate::tempfiles::TempFiles;
+
+/// Alignment-line bytes sorted in memory at a time; larger outputs are sorted in runs of this
+/// size, spilled to temporary files and merged.
+const SORT_CHUNK_BYTES: usize = 256 << 20;
+
+/// The most sorted runs merged at once (each holds an open file); with more, the runs are first
+/// merged in groups of this size.
+const MAX_MERGE_FANIN: usize = 128;
 
 /// The minimap2 binary to invoke.
 pub fn minimap2_bin() -> String {
@@ -117,13 +132,14 @@ pub fn create_index(fafile: &str) -> NgResult<()> {
 /// SAM output to `out_sam` (mirrors `callMapper` + `sortSam`). `-a` requests SAM output; the
 /// reference is the raw FASTA (not the `.mm2.idx`), matching the Haskell module.
 ///
-/// The reads are streamed to minimap2 and its output goes straight to `out_sam`, which is then
-/// sorted in place.
+/// The reads are streamed to minimap2, whose output goes to a temporary file in `temp`; that is
+/// then sorted into `out_sam` with [`sort_sam_file`].
 pub fn call_mapper(
     ref_fasta: &str,
     rs: &crate::fastq::ReadSet,
     extra_args: &[String],
     out_sam: &Path,
+    temp: &TempFiles,
 ) -> NgResult<()> {
     let threads = crate::parallel::external_tool_threads();
     let mut cmd = Command::new(minimap2_bin());
@@ -133,43 +149,172 @@ pub fn call_mapper(
         .args(extra_args)
         .arg(ref_fasta)
         .arg("-");
-    crate::mapper::run_mapper_process(cmd, "minimap2", rs, out_sam, None)?;
+    let unsorted = temp.new_file("minimap2_unsorted.", "sam")?;
+    let mapped = crate::mapper::run_mapper_process(cmd, "minimap2", rs, &unsorted, None)
+        .and_then(|()| sort_sam_file(&unsorted, out_sam, temp));
+    temp.remove_if_temporary(&unsorted);
+    mapped
+}
 
+/// Sort the SAM file `input` into `output` the way `sortSam` does: keep the leading `@`-header
+/// lines in their original order, then sort the remaining (alignment) lines bytewise-ascending.
+/// Lines are split on `\n` and every output line ends with one.
+///
+/// Memory is bounded by [`SORT_CHUNK_BYTES`]: when the alignment lines do not fit, sorted runs are
+/// spilled to temporary files in `temp` and merged. `input` is removed (if it is a temporary file
+/// of `temp`) as soon as it has been read, so that it and the runs are not on disk at the same
+/// time.
+pub fn sort_sam_file(input: &Path, output: &Path, temp: &TempFiles) -> NgResult<()> {
+    sort_sam_file_with(input, output, temp, SORT_CHUNK_BYTES, MAX_MERGE_FANIN)
+}
+
+fn sort_sam_file_with(
+    input: &Path,
+    output: &Path,
+    temp: &TempFiles,
+    chunk_bytes: usize,
+    max_fanin: usize,
+) -> NgResult<()> {
     let io_err = |e: std::io::Error| {
         NgError::new(
             NgErrorType::SystemError,
-            format!("Could not sort mapping output {}: {e}", out_sam.display()),
+            format!("Could not sort mapping output {}: {e}", input.display()),
         )
     };
-    let sorted = sort_sam(&std::fs::read(out_sam).map_err(io_err)?);
-    std::fs::write(out_sam, &sorted).map_err(io_err)?;
-    Ok(())
+    let mut reader = BufReader::with_capacity(1 << 20, File::open(input).map_err(io_err)?);
+    let mut out = BufWriter::with_capacity(1 << 20, File::create(output).map_err(io_err)?);
+
+    // The header is the leading run of lines starting with `@`; it is written as is.
+    let mut line = Vec::new();
+    let mut chunk = LineChunk::default();
+    while read_line(&mut reader, &mut line).map_err(io_err)? {
+        if line.first() == Some(&b'@') {
+            out.write_all(&line).map_err(io_err)?;
+            out.write_all(b"\n").map_err(io_err)?;
+        } else {
+            chunk.push(&line);
+            break;
+        }
+    }
+    let mut runs: Vec<PathBuf> = Vec::new();
+    while read_line(&mut reader, &mut line).map_err(io_err)? {
+        chunk.push(&line);
+        if chunk.data.len() >= chunk_bytes {
+            runs.push(write_run(&mut chunk, temp).map_err(io_err)?);
+        }
+    }
+    drop(reader);
+    temp.remove_if_temporary(input);
+
+    if runs.is_empty() {
+        // Everything fitted in memory (the common case): no temporary files.
+        chunk.sort();
+        chunk.write_to(&mut out).map_err(io_err)?;
+    } else {
+        if !chunk.lines.is_empty() {
+            runs.push(write_run(&mut chunk, temp).map_err(io_err)?);
+        }
+        drop(chunk);
+        while runs.len() > max_fanin {
+            let mut merged = Vec::with_capacity(runs.len().div_ceil(max_fanin));
+            for group in runs.chunks(max_fanin) {
+                let path = temp.new_file("minimap2_sort_run.", "sam")?;
+                let mut w = BufWriter::new(File::create(&path).map_err(io_err)?);
+                merge_runs(group, &mut w).map_err(io_err)?;
+                w.flush().map_err(io_err)?;
+                for r in group {
+                    temp.remove_if_temporary(r);
+                }
+                merged.push(path);
+            }
+            runs = merged;
+        }
+        merge_runs(&runs, &mut out).map_err(io_err)?;
+        for r in &runs {
+            temp.remove_if_temporary(r);
+        }
+    }
+    out.flush().map_err(io_err)
 }
 
-/// Sort a SAM stream the way `sortSam` does: keep the leading `@`-header lines in their original
-/// order, then sort the remaining (alignment) lines bytewise-ascending. Returns the reassembled
-/// SAM with a trailing newline after every line.
-fn sort_sam(sam: &[u8]) -> Vec<u8> {
-    // Split into lines without the trailing '\n' (mirrors `linesC`); a final line with no
-    // newline is kept, an empty trailing fragment (from a terminating '\n') is dropped.
-    let mut lines: Vec<&[u8]> = sam.split(|&b| b == b'\n').collect();
-    if matches!(lines.last(), Some(l) if l.is_empty()) {
-        lines.pop();
+/// Read the next line into `line` (cleared first), without its `\n`. Returns `false` at EOF.
+fn read_line<R: BufRead>(reader: &mut R, line: &mut Vec<u8>) -> std::io::Result<bool> {
+    line.clear();
+    if reader.read_until(b'\n', line)? == 0 {
+        return Ok(false);
     }
-    let split = lines
-        .iter()
-        .position(|l| l.first() != Some(&b'@'))
-        .unwrap_or(lines.len());
-    let (headers, body) = lines.split_at(split);
-    let mut body: Vec<&[u8]> = body.to_vec();
-    body.sort_unstable();
+    if line.last() == Some(&b'\n') {
+        line.pop();
+    }
+    Ok(true)
+}
 
-    let mut out = Vec::with_capacity(sam.len() + 1);
-    for line in headers.iter().chain(body.iter()) {
-        out.extend_from_slice(line);
-        out.push(b'\n');
+/// A batch of lines stored contiguously (one allocation, rather than one per line).
+#[derive(Default)]
+struct LineChunk {
+    data: Vec<u8>,
+    /// `(start, end)` of each line in `data`.
+    lines: Vec<(usize, usize)>,
+}
+
+impl LineChunk {
+    fn push(&mut self, line: &[u8]) {
+        let start = self.data.len();
+        self.data.extend_from_slice(line);
+        self.lines.push((start, self.data.len()));
     }
-    out
+
+    fn sort(&mut self) {
+        let data = &self.data;
+        self.lines
+            .sort_unstable_by(|a, b| data[a.0..a.1].cmp(&data[b.0..b.1]));
+    }
+
+    /// Write the lines, each followed by `\n`, in their current order.
+    fn write_to<W: Write>(&self, out: &mut W) -> std::io::Result<()> {
+        for &(start, end) in &self.lines {
+            out.write_all(&self.data[start..end])?;
+            out.write_all(b"\n")?;
+        }
+        Ok(())
+    }
+}
+
+/// Sort `chunk`, write it to a new temporary file, and empty it (keeping its allocations).
+fn write_run(chunk: &mut LineChunk, temp: &TempFiles) -> std::io::Result<PathBuf> {
+    let path = temp
+        .new_file("minimap2_sort_run.", "sam")
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    chunk.sort();
+    let mut w = BufWriter::with_capacity(1 << 20, File::create(&path)?);
+    chunk.write_to(&mut w)?;
+    w.flush()?;
+    chunk.data.clear();
+    chunk.lines.clear();
+    Ok(path)
+}
+
+/// K-way merge of sorted run files (one line per `\n`-terminated line) into `out`.
+fn merge_runs<W: Write>(runs: &[PathBuf], out: &mut W) -> std::io::Result<()> {
+    let mut readers = Vec::with_capacity(runs.len());
+    // Min-heap of (next line, index of the run it came from).
+    let mut heap = BinaryHeap::with_capacity(runs.len());
+    for (i, path) in runs.iter().enumerate() {
+        let mut r = BufReader::with_capacity(256 << 10, File::open(path)?);
+        let mut line = Vec::new();
+        if read_line(&mut r, &mut line)? {
+            heap.push(Reverse((line, i)));
+        }
+        readers.push(r);
+    }
+    while let Some(Reverse((mut line, i))) = heap.pop() {
+        out.write_all(&line)?;
+        out.write_all(b"\n")?;
+        if read_line(&mut readers[i], &mut line)? {
+            heap.push(Reverse((line, i)));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -189,20 +334,85 @@ mod tests {
         assert_eq!(split_extension("a.b/ref", "-X"), "a.b/ref-X");
     }
 
+    /// Sort `input` with [`sort_sam_file_with`] (in a fresh temp dir) and return the output and
+    /// the number of files left in the temp dir afterwards.
+    fn sort_with(input: &[u8], chunk_bytes: usize, max_fanin: usize) -> (Vec<u8>, usize) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ngless-mm2-sort-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temp = TempFiles::new(&dir, false);
+        let inp = temp.new_file("in.", "sam").unwrap();
+        std::fs::write(&inp, input).unwrap();
+        let outp = dir.join("out.sam");
+        sort_sam_file_with(&inp, &outp, &temp, chunk_bytes, max_fanin).unwrap();
+        let out = std::fs::read(&outp).unwrap();
+        std::fs::remove_file(&outp).unwrap();
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        drop(temp);
+        let _ = std::fs::remove_dir_all(&dir);
+        (out, left)
+    }
+
+    fn sort(input: &[u8]) -> Vec<u8> {
+        sort_with(input, SORT_CHUNK_BYTES, MAX_MERGE_FANIN).0
+    }
+
     #[test]
     fn sort_sam_keeps_headers_then_sorts_body() {
         let input = b"@HD\tVN:1.6\n@SQ\tSN:ref\nr2\t0\tref\nr1\t0\tref\nr3\t0\tref\n";
-        let out = sort_sam(input);
         assert_eq!(
-            out,
+            sort(input),
             b"@HD\tVN:1.6\n@SQ\tSN:ref\nr1\t0\tref\nr2\t0\tref\nr3\t0\tref\n".to_vec()
         );
     }
 
     #[test]
     fn sort_sam_handles_missing_trailing_newline() {
-        let input = b"@HD\tx\nb\ta\na\tb";
-        let out = sort_sam(input);
-        assert_eq!(out, b"@HD\tx\na\tb\nb\ta\n".to_vec());
+        assert_eq!(
+            sort(b"@HD\tx\nb\ta\na\tb"),
+            b"@HD\tx\na\tb\nb\ta\n".to_vec()
+        );
+    }
+
+    #[test]
+    fn sort_sam_edge_cases() {
+        assert_eq!(sort(b""), b"".to_vec());
+        assert_eq!(sort(b"@HD\n@SQ"), b"@HD\n@SQ\n".to_vec());
+        // Only the *leading* `@` lines are the header; an empty line is an alignment line.
+        assert_eq!(sort(b"@HD\nb\n@x\n\na\n"), b"@HD\n\n@x\na\nb\n".to_vec());
+    }
+
+    #[test]
+    fn sort_sam_spills_and_merges_to_the_same_result() {
+        // Pseudo-random alignment lines, with duplicates and lines that are prefixes of others.
+        let mut input = b"@HD\tVN:1.6\n@SQ\tSN:ref\tLN:100\n".to_vec();
+        let mut x: u64 = 12345;
+        for _ in 0..2000 {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let name = (x >> 33) % 500;
+            input.extend_from_slice(format!("r{name}\t{}\tref\n", (x >> 20) % 3).as_bytes());
+        }
+        let (in_memory, left) = sort_with(&input, SORT_CHUNK_BYTES, MAX_MERGE_FANIN);
+        assert_eq!(left, 0);
+        // Small chunks: many runs, merged in one pass; then several passes (fan-in 3).
+        for (chunk_bytes, max_fanin) in [(500, 1000), (500, 3), (1, 2)] {
+            let (spilled, left) = sort_with(&input, chunk_bytes, max_fanin);
+            assert!(
+                spilled == in_memory,
+                "chunk {chunk_bytes}, fan-in {max_fanin}"
+            );
+            assert_eq!(left, 0, "temporary files left behind");
+        }
+        // And the body is sorted, after the header.
+        let text = String::from_utf8(in_memory).unwrap();
+        let body: Vec<&str> = text.lines().skip(2).collect();
+        assert!(body.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(body.len(), 2000);
     }
 }
