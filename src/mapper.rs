@@ -7,6 +7,7 @@
 //! runtime and embedded in the index file names so that indices built with one bwa do not get
 //! reused by another (mirrors `indexPrefix`, which uses the compile-time `bwaVersion`).
 
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -117,13 +118,6 @@ pub fn call_mapper(
 ) -> NgResult<()> {
     let prefix = index_prefix(ref_index)?;
     let threads = crate::parallel::external_tool_threads();
-    let out_file = std::fs::File::create(out_sam).map_err(|e| {
-        NgError::new(
-            NgErrorType::SystemError,
-            format!("Could not create mapping output {}: {e}", out_sam.display()),
-        )
-    })?;
-
     let mut cmd = Command::new(bwa_bin());
     cmd.arg("mem")
         .arg("-t")
@@ -133,20 +127,41 @@ pub fn call_mapper(
         .arg("-p")
         .args(extra_args)
         .arg(&prefix)
-        .arg("-")
-        .stdin(Stdio::piped())
+        .arg("-");
+    run_mapper_process(cmd, "bwa mem", rs, out_sam, total_reads)
+}
+
+/// Run a mapper process (`cmd`, already given its arguments), streaming the interleaved reads of
+/// `rs` on its stdin and sending its stdout (the SAM output) straight to `out_sam`, so that
+/// neither the reads nor the alignments are held in memory. `label` names the process in error
+/// messages; `total_reads`, when known, drives the progress bar (see [`call_mapper`]).
+pub(crate) fn run_mapper_process(
+    mut cmd: Command,
+    label: &str,
+    rs: &crate::fastq::ReadSet,
+    out_sam: &Path,
+    total_reads: Option<u64>,
+) -> NgResult<()> {
+    let out_file = std::fs::File::create(out_sam).map_err(|e| {
+        NgError::new(
+            NgErrorType::SystemError,
+            format!("Could not create mapping output {}: {e}", out_sam.display()),
+        )
+    })?;
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::from(out_file))
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| {
         NgError::new(
             NgErrorType::SystemError,
-            format!("Could not start bwa mem: {e}"),
+            format!("Could not start {label}: {e}"),
         )
     })?;
     // Drain stderr in a background thread *while* we feed stdin. bwa mem is chatty on stderr (one
     // `[M::mem_pestat]` block per chunk), so if we only collected it after writing all of stdin
-    // (as `wait_with_output` would), a long run could fill the 64K stderr pipe buffer; bwa would
-    // then block in write(2) and stop reading stdin while we block writing to it -- a deadlock.
+    // (as `wait_with_output` would), a long run could fill the 64K stderr pipe buffer; the mapper
+    // would then block in write(2) and stop reading stdin while we block writing to it -- a
+    // deadlock.
     let stderr_thread = child.stderr.take().map(|mut e| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -157,31 +172,42 @@ pub fn call_mapper(
     // Stream the interleaved reads on stdin (bounded memory). stdout is redirected straight to
     // the output file, so a blocking write here cannot deadlock against the SAM output.
     let write_result = {
-        let mut stdin = child.stdin.take().ok_or_else(|| {
+        let stdin = child.stdin.take().ok_or_else(|| {
             NgError::new(
                 NgErrorType::SystemError,
-                "bwa mem: could not open stdin".to_string(),
+                format!("{label}: could not open stdin"),
             )
         })?;
-        crate::interpret::write_interleaved_progress(rs, &mut stdin, total_reads)
+        // Buffered: the reads are written a line at a time, and an unbuffered pipe would cost two
+        // system calls per FASTQ line.
+        let mut stdin = std::io::BufWriter::with_capacity(1 << 20, stdin);
+        crate::interpret::write_interleaved_progress(rs, &mut stdin, total_reads).and_then(|()| {
+            stdin.flush().map_err(|e| {
+                NgError::new(
+                    NgErrorType::SystemError,
+                    format!("Could not write interleaved reads: {e}"),
+                )
+            })
+        })
         // `stdin` is dropped here, closing the pipe.
     };
     let status = child.wait().map_err(|e| {
         NgError::new(
             NgErrorType::SystemError,
-            format!("bwa mem: failed waiting for the process: {e}"),
+            format!("{label}: failed waiting for the process: {e}"),
         )
     })?;
     let stderr = stderr_thread
         .and_then(|t| t.join().ok())
         .unwrap_or_default();
     if !status.success() {
-        // A non-zero exit takes precedence over a write error: if bwa died early, our write failed
-        // with a meaningless "broken pipe" and bwa's own message is what the user needs.
+        // A non-zero exit takes precedence over a write error: if the mapper died early, our write
+        // failed with a meaningless "broken pipe" and the mapper's own message is what the user
+        // needs.
         return Err(NgError::new(
             NgErrorType::SystemError,
             format!(
-                "Failed bwa mem (exit {:?}).\nError message was:\n{}",
+                "Failed {label} (exit {:?}).\nError message was:\n{}",
                 status.code(),
                 String::from_utf8_lossy(&stderr)
             ),

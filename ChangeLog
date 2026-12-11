@@ -6,6 +6,11 @@ Unreleased
 	has the sample (at most 25,000 reads), instead of loading the whole file into
 	memory: on a 1.5 GB gzipped sample, 20s and 5.3 GB of memory went to 0.1s and
 	17 MB. The sampled reads are unchanged.
+	* `map(..., mapper='minimap2')` now streams the reads to minimap2 instead of
+	first loading them all into memory, and its output goes straight to disk.
+	* `map()` is faster: the reads are now sent to the mapper (bwa or minimap2)
+	in large buffered writes instead of one system call per line. On 2M read
+	pairs with `-j8`: bwa 93s -> 86s; minimap2 38s -> 33s.
 
 Version 1.6.2 2026-12-08 by luispedro
 

@@ -15,9 +15,8 @@
 //!   * minimap2's SAM output is *sorted* (header lines kept in order, then the alignment lines
 //!     sorted bytewise-ascending) before being written, mirroring `sortSam`.
 
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::OnceLock;
 
 use crate::errors::{NgError, NgErrorType, NgResult};
@@ -117,6 +116,9 @@ pub fn create_index(fafile: &str) -> NgResult<()> {
 /// Map an interleaved FASTQ stream against `ref_fasta` with `minimap2 -a`, writing the *sorted*
 /// SAM output to `out_sam` (mirrors `callMapper` + `sortSam`). `-a` requests SAM output; the
 /// reference is the raw FASTA (not the `.mm2.idx`), matching the Haskell module.
+///
+/// The reads are streamed to minimap2 and its output goes straight to `out_sam`, which is then
+/// sorted in place.
 pub fn call_mapper(
     ref_fasta: &str,
     rs: &crate::fastq::ReadSet,
@@ -124,64 +126,23 @@ pub fn call_mapper(
     out_sam: &Path,
 ) -> NgResult<()> {
     let threads = crate::parallel::external_tool_threads();
-
     let mut cmd = Command::new(minimap2_bin());
     cmd.arg("-t")
         .arg(threads.to_string())
         .arg("-a")
         .args(extra_args)
         .arg(ref_fasta)
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| {
-        NgError::new(
-            NgErrorType::SystemError,
-            format!("Could not start minimap2: {e}"),
-        )
-    })?;
-    // Interleave into a buffer, then feed stdin from a separate thread so that a large SAM output
-    // on stdout cannot fill its pipe and deadlock against our blocking write. (minimap2 already
-    // slurps all of stdout to sort it, so this path is not bounded-memory regardless.)
-    let mut reads: Vec<u8> = Vec::new();
-    crate::interpret::write_interleaved(rs, &mut reads)?;
-    {
-        let mut stdin = child.stdin.take().ok_or_else(|| {
-            NgError::new(
-                NgErrorType::SystemError,
-                "minimap2: could not open stdin".to_string(),
-            )
-        })?;
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&reads);
-            // `stdin` is dropped here, closing the pipe.
-        });
-    }
-    let out = child.wait_with_output().map_err(|e| {
-        NgError::new(
-            NgErrorType::SystemError,
-            format!("minimap2: failed waiting for the process: {e}"),
-        )
-    })?;
-    if !out.status.success() {
-        return Err(NgError::new(
-            NgErrorType::SystemError,
-            format!(
-                "Failed minimap2 (exit {:?}).\nError message was:\n{}",
-                out.status.code(),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-        ));
-    }
+        .arg("-");
+    crate::mapper::run_mapper_process(cmd, "minimap2", rs, out_sam, None)?;
 
-    let sorted = sort_sam(&out.stdout);
-    std::fs::write(out_sam, &sorted).map_err(|e| {
+    let io_err = |e: std::io::Error| {
         NgError::new(
             NgErrorType::SystemError,
-            format!("Could not write mapping output {}: {e}", out_sam.display()),
+            format!("Could not sort mapping output {}: {e}", out_sam.display()),
         )
-    })?;
+    };
+    let sorted = sort_sam(&std::fs::read(out_sam).map_err(io_err)?);
+    std::fs::write(out_sam, &sorted).map_err(io_err)?;
     Ok(())
 }
 
