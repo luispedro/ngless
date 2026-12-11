@@ -1,9 +1,10 @@
 //! Module / function metadata, mirroring `NGLess/Modules.hs` and the builtin tables in
 //! `NGLess/BuiltinFunctions.hs`.
 //!
-//! Only what the front end needs is ported: the builtin function and method signatures used
-//! by type checking and validation. Module loading, references and `runFunction` are deferred
-//! to later milestones.
+//! This holds the signatures (argument types, checks and return types) of the builtin
+//! functions and methods and of the standard modules, which type checking and validation use.
+//! The functions themselves are implemented in [`crate::interpret`]; external (`.ngm`) modules
+//! are loaded by [`crate::external_modules`] and references resolved by [`crate::reference`].
 
 use crate::ast::{FuncName, MethodName, NGLType};
 

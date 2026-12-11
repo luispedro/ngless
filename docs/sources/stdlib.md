@@ -45,7 +45,7 @@ strings):
 You now use `input` as in any other ngless script:
 
     mapped = map(input, reference='hg19')
-    write(input, ofile='outputs/'+current+ '.bam')
+    write(mapped, ofile='outputs/'+current+ '.bam')
     counts = count(mapped)
     write(counts, ofile='outputs/'+current+ '.txt')
 
@@ -141,19 +141,24 @@ The function `lock1()` will create a lock file in a sub-directory of
 Thus, any change to the script will force all data to be recomputed. This can
 lead to over-computation but it ensures that you will always have the most up
 to date results (ngless' first priority is correctness, performance is
-important, but not at the risk of correctness). Similarly, `collect()` will use
+important, but not at the risk of correctness). Note that the hash is computed
+from the script, not from the input data: if you replace an input file while
+keeping the script unchanged, samples that have already finished are not
+recomputed (delete the `ngless-locks` directory to force this). Similarly, `collect()` will use
 hashed values which encode both the script and the position within the script
 (so that if you have more than one `collect()` call, they will not clash).
 
 Lock files have their modification times updated once every 10 minutes while
 NGLess is running. This allows the programme to easily identify stale files.
 The software is very conservative, but any lock file with a modification time
-older than one hour is considered stale and removed. Note that because NGLess
-will write always create its outputs atomically, the worse that can happen from
-mis-identifying a stale lock (for example, you had a compute node which lost
-network connectivity, but it comes back online after an hour and resumes
-processing) is that extra computation is wasted, **the processes will never
-interfere in a way that you get erroneous results**.
+older than one hour is considered stale and removed. Because NGLess writes
+each output file atomically (to a temporary file, which is then renamed), the
+main consequence of mis-identifying a stale lock (for example, you had a
+compute node which lost network connectivity, but it comes back online after
+an hour and resumes processing) is that extra computation is wasted: you will
+not see a partially written file. Note that this guarantee applies to each
+file individually: outputs that consist of several files (such as the two files
+of paired-end reads) are written one file at a time.
 
 ## Batch module
 

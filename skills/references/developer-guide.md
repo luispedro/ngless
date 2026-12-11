@@ -28,7 +28,7 @@ cargo fmt --all -- --check     # formatting is enforced in CI
 Functional test suite (the primary correctness bar):
 
 ```sh
-NGLESS_BIN=target/release/ngless ./run-tests.sh              # all ~108 tests
+NGLESS_BIN=target/release/ngless ./run-tests.sh              # all tests
 NGLESS_BIN=target/release/ngless ./run-tests.sh regression   # only tests/regression*
 ```
 

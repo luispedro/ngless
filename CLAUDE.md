@@ -32,7 +32,7 @@ cargo fmt --all -- --check     # formatting is enforced in CI
 Functional test suite (the primary correctness bar):
 
 ```sh
-NGLESS_BIN=target/release/ngless ./run-tests.sh          # all 111 tests
+NGLESS_BIN=target/release/ngless ./run-tests.sh          # all tests
 NGLESS_BIN=target/release/ngless ./run-tests.sh regression   # only tests/regression*
 ```
 
@@ -140,7 +140,8 @@ Domain subsystems (called from the interpreter):
 Cross-cutting:
 - `configuration.rs` — config-file + env + CLI settings (mirrors `Configuration.hs`).
 - `lockfile.rs`, `tempfiles.rs`, `cleanup.rs` — lock files, temp-file management, and
-  signal-driven cleanup (removes locks/temps on Ctrl+C / SIGTERM).
+  signal-driven cleanup. Only lock files are registered for removal on Ctrl+C / SIGTERM;
+  temporary files are removed by `Drop` and so can be left behind when a signal kills the run.
 - `output.rs`, `citations.rs`, `errors.rs`, `suggestion.rs` — run header/verbosity, citation
   collection, error types, and "did you mean" suggestions.
 - `progress.rs` — single-line terminal progress bar with ETA (port of `Utils/ProgressBar.hs`);

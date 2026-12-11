@@ -49,7 +49,7 @@ You can combine these in different ways. For example, the behaviour of the
 `fastx quality trimmer <https://hannonlab.cshl.edu/fastx_toolkit/>`__ can be
 recreated as::
 
-    preprocess(input) using |r|:
+    input = preprocess(input) using |r|:
         r = endstrim(r, min_quality=20)
         if r.fraction_at_least(20) < 0.5:
             discard
@@ -71,7 +71,7 @@ The only question is what to do in the third case. By default, the
 single), but you can change that behaviour by setting the ``keep_singles``
 argument to ``False``::
 
-    preprocess(input, keep_singles=False) using |r|:
+    input = preprocess(input, keep_singles=False) using |r|:
         r = substrim(r, min_quality=20)
         if len(r) < 45:
             discard

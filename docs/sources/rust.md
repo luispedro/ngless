@@ -75,7 +75,9 @@ streamed large files efficiently. The drivers are practical:
   `haskell.nix`) is heavy and slow to onboard. Rust's toolchain is simpler.
 - **Contributors & ecosystem.** Rust has a larger contributor base and a strong
   bioinformatics crate ecosystem.
-- **Distribution.** A single static binary is simpler to build and ship.
+- **Distribution.** A single self-contained binary (which only depends on the
+  system C library) is simpler to build and ship. External tools (BWA,
+  samtools, &c) still need to be installed separately.
 
 As a side effect, the rewrite eliminates all the bundled C/C++/FFI code that the
 Haskell build carried.

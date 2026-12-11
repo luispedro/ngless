@@ -518,11 +518,11 @@ real run. Never use it in production.
 
 Short options bundle and may be joined to their values: `-nq`, `-j4`, `-nj4`, `-vfull`, `-pe '...'`.
 
-**`ngless --help` currently lists only a subset of the accepted options.** There are also several
+`ngless --help` lists the accepted options, grouped by purpose (only the internal `--debug-parse` is left out). These include several
 modes that do not run a script at all — `--install-reference-data`, `--download-demo`,
 `--download-file`, `--create-reference-pack`. See
-[references/configuration-and-paths.md](references/configuration-and-paths.md) for the full list,
-plus configuration files and search path expansion.
+[references/configuration-and-paths.md](references/configuration-and-paths.md) for the full list
+with more detail, plus configuration files and search path expansion.
 
 ---
 

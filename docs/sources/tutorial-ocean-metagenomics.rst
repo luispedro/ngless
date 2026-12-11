@@ -58,6 +58,14 @@ convenient::
     version. Use the script in this tutorial instead (the `full script`_ is at
     the end).
 
+.. warning::
+    The read files in the demo data are named in a way (``ERR594355_1.fastq.gz.short.fq.gz``)
+    that ``load_fastq_directory`` does not recognise as paired-end, so they
+    would be loaded as single-end reads. Before running the script, rename
+    them (from inside the ``ocean-short`` directory)::
+
+        for f in */*.fastq.gz.short.fq.gz; do mv "$f" "${f%.fastq.gz.short.fq.gz}.fq.gz"; done
+
 The rest of this tutorial is an explanation of the steps in this script.
 
 2. Preliminary imports

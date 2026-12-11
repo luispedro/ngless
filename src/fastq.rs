@@ -2,10 +2,11 @@
 //! `NGLess/Interpretation/Substrim.hs`, and `compatibleHeader` from
 //! `NGLess/Interpretation/FastQ.hs`.
 //!
-//! This is the pure computational core of preprocessing: the `ShortRead` record, FASTQ
-//! encode/decode, and the `substrim`/`endstrim`/`smoothtrim` trimming algorithms. The
-//! streaming pipeline (compressed I/O, parallel decode, the `preprocess` block interpreter)
-//! is a later milestone.
+//! This holds the `ShortRead` record, streaming FASTQ encode/decode (including the raw
+//! chunking used to parse reads on worker threads, see [`raw_fastq_chunks`]), encoding
+//! detection, QC statistics, and the `substrim`/`endstrim`/`smoothtrim` trimming algorithms.
+//! Compressed I/O lives in [`crate::compression`]; the `preprocess` block itself is run by
+//! [`crate::interpret`].
 
 use std::io::BufRead;
 use std::path::PathBuf;

@@ -44,6 +44,12 @@ Unreleased
 	an aligned read that has no `NM` tag, instead of silently treating its
 	identity as 0 (dropping it, or keeping it with `reverse=True`). Unmapped
 	reads still fail the test as before.
+	* Documentation fixes: corrected examples (`preprocess` without assigning
+	its result, a parallel example writing the wrong object), stated the limits
+	of reproducibility and of the `{hash}` auto-comment, warned that the
+	`ocean-short` demo files load as single-end unless renamed, and fixed the
+	warnings of the strict documentation build (which is now enforced on Read
+	the Docs).
 
 Version 1.6.2 2026-12-08 by luispedro
 

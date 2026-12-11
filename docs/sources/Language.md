@@ -97,6 +97,10 @@ used as `LF` and `CR` (`\n` and `\r` respectively), quotation marks
 Integers are specified as decimals `[0-9]+` or as hexadecimals
 `0x[0-9a-fA-F]+`. The prefix `-` denotes a negative number.
 
+Integers are 64-bit signed values, so they range from -9223372036854775808
+(i.e., -2^63) to 9223372036854775807 (2^63 - 1). Doubles are
+64-bit floating point numbers.
+
 ### Double
 
 Doubles are specified as decimals `[0-9]+` with the decimal point serving as a

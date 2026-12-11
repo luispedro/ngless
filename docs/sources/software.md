@@ -10,7 +10,7 @@ NGLess 1.6 resolves external tools from environment variables such as
 environment. Commonly used tools are:
 
 - Samtools (used for SAM/BAM handling as well as in the [samtools module](stdlib.md#samtools-module))
-- BWA (used by [map](Functions.rst#map) by default)
-- Minimap2 (used by [map](Functions.rst#map) when selected as an alternative mapper)
-- Prodigal (used by [orf_find](Functions.rst#orf-find))
-- Megahit (used by [assemble](Functions.rst#assemble))
+- BWA (used by [map](#function-map) by default)
+- Minimap2 (used by [map](#function-map) when selected as an alternative mapper)
+- Prodigal (used by [orf_find](#function-orf-find))
+- Megahit (used by [assemble](#function-assemble))

@@ -1,8 +1,8 @@
-//! Pure (non-IO) validation passes, mirroring `NGLess/Validation.hs`.
+//! Validation passes, mirroring `NGLess/Validation.hs` and `NGLess/ValidationIO.hs`.
 //!
-//! Each pass walks the script and accumulates error messages; `validate` runs them all and
-//! fails if any fired. The IO-dependent checks (file existence, reference resolution) live in
-//! `ValidationIO.hs` and are deferred to a later milestone.
+//! Each pass walks the script and accumulates error messages. [`validate`] runs the pure passes
+//! and fails if any fired; [`validate_io`] runs the checks that touch the filesystem (input
+//! files readable, output directories present, references resolvable).
 
 use crate::ast::*;
 use crate::errors::{NgError, NgResult};

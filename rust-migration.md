@@ -9,6 +9,9 @@ identifier and differs from earlier releases).
 
 ## Known behavioral gaps
 
+This section only lists the places where the port knowingly differs from the Haskell
+implementation. It is not a list of all known bugs (see the issue tracker for those).
+
 - **`Transform.hs` passes:** `addTemporaries` is not ported -- the only
   observable gap is `<call>()[<constInt>]` (indexing a call result directly,
   without binding it to a variable).

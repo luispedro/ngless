@@ -1,5 +1,4 @@
-The `load_fastq_directory` function
------------------------------------
+# The `load_fastq_directory` function
 
 The `load_fastq_directory` function is one of the main ways to get data _into_
 NGLess. It takes the name of a directory

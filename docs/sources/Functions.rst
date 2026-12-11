@@ -369,6 +369,8 @@ independently of quality and identifiers.
 
 This function is currently limited to single-end samples.
 
+.. _function-preprocess:
+
 preprocess
 ----------
 
@@ -404,6 +406,8 @@ discarded, while the other is kept). The default is to collect these into the
 singles pile. If ``keep_singles`` if false, however, they are discarded.
 
 This function also performs quality control on its output.
+
+.. _function-map:
 
 map
 ---
@@ -468,6 +472,8 @@ The ``mapper`` argument selects the mapper: ``"bwa"`` (the default) or
 
 Strings passed as ``__extra_args`` will be passed verbatim to the mapper.
 
+.. _function-mapstats:
+
 mapstats
 --------
 
@@ -481,6 +487,8 @@ MappedReadSet
 Return
 ~~~~~~
 CountTable
+
+.. _function-select:
 
 select
 ------
@@ -524,6 +532,8 @@ If ``drop_if`` they are discarded if they fail to **any condition**.
 By default, ``select`` operates on a paired-end read as a whole. If
 ``paired=False`` is passed, however, then link between the two mates is not
 considered and each read is processed independently.
+
+.. _function-count:
 
 count
 -----
@@ -668,6 +678,8 @@ argument to True.
 Unmapped inserts are included in the output if ``{include_minus1}`` is true
 (default: ``True``).
 
+.. _function-substrim:
+
 substrim
 --------
 
@@ -697,6 +709,8 @@ Arguments
 +-------------------------+--------------+------------+----------------+
 
 ``min_quality`` parameter defines the minimum quality accepted.
+
+.. _function-endstrim:
 
 endstrim
 --------
@@ -951,6 +965,8 @@ function to process a large set of inputs::
     sample = lock1(readlines('samplelist.txt'))
 
 
+.. _function-assemble:
+
 assemble
 --------
 
@@ -988,6 +1004,8 @@ Arguments by value:
 
 ``__extra_megahit_args`` is passed directly to megahit with no checking.
 
+
+.. _function-orf-find:
 
 orf_find
 --------

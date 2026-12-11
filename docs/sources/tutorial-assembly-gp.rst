@@ -20,7 +20,8 @@ First download all the tutorial data::
 
 We are reusing the same dataset as in the `Ocean profiling tutorial
 <tutorial-ocean-metagenomics.html>`__. It may be a good idea to read steps 1-4
-of that tutorial before starting this one.
+of that tutorial before starting this one. In particular, rename the read files
+as described there, so that they are loaded as paired-end reads.
 
 2. Preliminary imports
 

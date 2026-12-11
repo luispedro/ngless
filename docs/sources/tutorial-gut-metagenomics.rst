@@ -14,8 +14,12 @@ metagenomes.
 
 
 .. note::
-    An older slide presentation for the previous mOTUs-based version of this tutorial is available as a `slide presentation
-    <https://ngless.readthedocs.io/en/latest/_static/gut-metagenomics-tutorial-presentation/gut_specI_tutorial.html>`__
+    An older slide presentation for the previous mOTUs-based version of this
+    tutorial is available as a `slide presentation
+    <https://ngless.readthedocs.io/en/latest/_static/gut-metagenomics-tutorial-presentation/gut_specI_tutorial.html>`__.
+    It is kept for historical interest only: it was written for an early
+    version of NGLess (its scripts declare ``ngless "0.0"``), so its scripts do
+    not run with the current version.
 
 1. Download the toy dataset
 

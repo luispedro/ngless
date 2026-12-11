@@ -130,7 +130,7 @@ so even peak usage stays within the limit.
 
 ## Command-Line Options
 
-**Note:** `ngless --help` currently lists only a subset of these. The authoritative list is
+`ngless --help` lists all of these, grouped by purpose (only the internal `--debug-parse` is left out). The authoritative list is
 `parse_options` in `src/cli.rs`.
 
 ### Running a script

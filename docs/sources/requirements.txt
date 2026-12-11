@@ -1,2 +1,5 @@
-myst_parser
-guzzle_sphinx_theme
+# Versions with which the documentation builds without warnings
+# (`sphinx-build -n -W`, as on Read the Docs, see `.readthedocs.yaml`).
+sphinx==9.1.0
+myst_parser==5.1.0
+guzzle_sphinx_theme==0.7.11

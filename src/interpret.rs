@@ -1,23 +1,17 @@
-//! Interpreter for the currently-supported subset of NGLess, mirroring `NGLess/Interpret.hs`.
+//! The NGLess interpreter (the Rust counterpart of the former `NGLess/Interpret.hs`).
 //!
-//! Implemented: pure expression evaluation (constants, variables, operators, indexing, lists),
-//! conditionals and assignment; the simple builtins `print`, `println`, `read_int`,
-//! `read_double`, `__assert`, the `to_string`/`avg_quality`/`fraction_at_least`/
-//! `n_to_zero_quality` methods; and a file-backed FASTQ path — `fastq` (reference a file with
-//! its detected encoding), `preprocess(...) using |read|:` blocks (with
-//! `substrim`/`endstrim`/`smoothtrim`, read slicing, `len`, `discard`/`continue`), and `write`
-//! (copy the read set's current file to the output).
+//! It evaluates the whole language (expressions, conditionals, assignment, `using` blocks) and
+//! dispatches every builtin function and method, including those of the standard modules
+//! (`parallel`, `samtools`, `mocat`, `batch`, ...) and of external (`.ngm`) modules. Heavy
+//! lifting is delegated to the domain subsystems: FASTQ handling ([`crate::fastq`]), mapping
+//! ([`crate::mapper`], [`crate::minimap2`]), SAM filtering ([`crate::select`]), counting
+//! ([`crate::count`]), merging count tables ([`crate::paste`]) and compressed I/O
+//! ([`crate::compression`]).
 //!
 //! Read sets are file-backed (see [`crate::fastq::ReadSet`]): `fastq`/`paired` keep the
 //! original files, `preprocess` streams them to fresh temp files, and `write` copies the
 //! current files (deriving `pair.1`/`pair.2`/`singles` names for paired sets). This is what
 //! makes `write` of an un-preprocessed single-end set byte-identical to its input.
-//!
-//! `qcstats({fastq})` produces the per-file QC statistics TSV (collected as `fastq`/`paired`/
-//! `preprocess` run). Compressed I/O is transparent for gzip (see [`crate::compression`]);
-//! bzip2/zstd are not handled yet. Other simplifications vs. the Haskell runtime, to be lifted
-//! in later milestones: files are read whole rather than streamed (no FileOrStream/bounded
-//! queues), and per-position quality percentiles are not collected.
 
 use std::collections::HashMap;
 use std::io::Write;

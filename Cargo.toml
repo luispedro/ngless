@@ -10,6 +10,7 @@ repository = "https://github.com/ngless-toolkit/ngless"
 # the binary inherits the package name `ngless`.
 
 [dependencies]
+# Transparent compressed I/O (see `src/compression.rs`): bzip2, gzip, zstd and xz.
 bzip2 = "0.6.1"
 # Transparent gzip read/write for FASTQ (`.fq.gz`).
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
@@ -26,7 +27,7 @@ gzp = { version = "2.0.4", default-features = false, features = ["deflate_rust"]
 # pkg-config; the latter injects `-L /usr/lib/x86_64-linux-gnu` into the link line, which
 # pulls in the host glibc and breaks the conda/`pixi build` link against the older sysroot.
 xz2 = { version = "0.1", features = ["static"] }
-# YAML parsing for sample manifests (`load_sample_list`) and, later, external modules.
+# YAML parsing for sample manifests (`load_sample_list`) and external module definitions.
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 # JSON serialisation for `--export-json` (mirrors `JSONScript.hs`, which uses aeson).
@@ -38,12 +39,10 @@ tar = "0.4"
 mimalloc = "0.1.52"
 memchr = "2"
 
-# Unix signal handling so an interrupted run (Ctrl+C / SIGTERM) still removes its lock and
-# temporary files (see `src/cleanup.rs`).
+# Unix signal handling so an interrupted run (Ctrl+C / SIGTERM) still removes its lock files
+# (see `src/cleanup.rs`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [workspace]
-# The root package is the workspace root. As the rewrite grows, factor subsystems into
-# member crates here, e.g.:
-#   members = ["crates/ngless-parser", "crates/ngless-types", "crates/ngless-runtime"]
+# The root package is the workspace root (and, currently, its only member).

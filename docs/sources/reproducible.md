@@ -3,14 +3,37 @@
 NGLess has several builtin features to make it easier to achieve reproducible
 research.
 
-All information that is needed to run a result is contained in the NGLess
-script. There is no command line or configuration option which changes the
-results: they only change the way in which the computation was run (what
-information was printed on the console, where intermediate files were saved,
-&c).
+The NGLess script describes the whole computation: which inputs are used, how
+they are processed, and which outputs are produced. Most command line and
+configuration options only change *how* the computation is run (how many
+threads are used, what is printed on the console, where intermediate files are
+saved, &c), not its results.
 
 The version annotations that NGLess requires also enhance reproducibility while
 allowing us to update NGLess going forward.
+
+## What the script does not capture
+
+The script is not, by itself, a complete record of a computation. To reproduce
+a result exactly, you also need to keep track of the following:
+
+- **The input data.** Input files, reference packs, and modules are referred to
+  by name. If a file is changed in place, the script does not change.
+- **Script arguments and the environment.** `ARGV`, the job-array variables
+  used by the `batch` module, search paths, the module search directories, and
+  the `NGLESS_*_BIN` tool overrides can all change which inputs or which
+  programs are used.
+- **External tools.** BWA, minimap2, samtools, prodigal, and megahit are taken
+  from your environment (see [the list of software used](software.md)), so the
+  version that is used is the one installed there. Using a pinned environment
+  (for example, with conda/bioconda or pixi) is recommended.
+- **The NGLess release.** The `ngless "1.6"` header pins the language version,
+  but not the exact NGLess release. Bug fixes in patch releases can change
+  results (for example, operator precedence was corrected in 1.6.1; see
+  [backwards compatibility](backwards.md), which lists every such change).
+  Record the output of `ngless --version` alongside your results.
+- **Subsampling.** The `--subsample` option deliberately processes only part
+  of the data, so its results are not those of a full run.
 
 ## Annotate results with input script
 
@@ -51,6 +74,13 @@ compute the result. This is smarter than a simple hash of the script as it does
 not consider code that is not necessary to generate the script or elements such
 as variable names (i.e., if you change the variable names, the hash will stay
 the same as it is the same computational path).
+
+The hash covers the script's computation (and the language and module
+versions), but not the *contents* of the input files, the versions of the
+external tools, or the NGLess release. Two outputs with the same hash were
+computed in the same way, but not necessarily from the same data or with the
+same tools. The exact value of the hash may also change between NGLess
+releases, so it should not be used as an archival identifier.
 
 The `collect()` function also support the same arguments.
 

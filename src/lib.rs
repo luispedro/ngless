@@ -8,10 +8,11 @@
 //! ([`tokens`]) → parse ([`parser`] → [`ast`]) → version gate → type check ([`types`]) →
 //! validate ([`validation`]) → transform ([`transform`]) → interpret ([`interpret`]).
 //!
-//! The design goal is *behavioral parity* with the former Haskell implementation for
-//! `ngless "1.5"`+ scripts: output must be byte-identical. This is verified against the
-//! functional test suite under `tests/` via `NGLESS_BIN=<this binary> ./run-tests.sh` (all
-//! tests pass), whose committed `expected.*` files were produced by the Haskell binary.
+//! Only `ngless "1.6"` scripts are accepted. Output is checked against the functional test
+//! suite under `tests/` (`NGLESS_BIN=<this binary> ./run-tests.sh`). Most of its committed
+//! `expected.*` files were produced by the former Haskell binary, so output generally matches
+//! it, but byte-for-byte parity with Haskell is no longer a goal: the requirement is that output
+//! stays stable across Rust releases unless a change is intentional (and documented).
 
 pub mod ast;
 pub mod batch;

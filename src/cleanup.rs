@@ -13,7 +13,7 @@
 //!
 //! Mechanism (Unix): a *self-pipe*. A tiny, async-signal-safe handler writes the signal number to a
 //! pipe; a dedicated thread reads it and performs the actual removal with ordinary code (the
-//! registry `Mutex` and recursive directory removal are *not* async-signal-safe, so they cannot run
+//! registry `Mutex` and file removal are *not* async-signal-safe, so they cannot run
 //! inside the handler itself). We deliberately do **not** block the signals process-wide: blocking
 //! would be inherited across `execve` by child tools (samtools, bwa, …), leaving them unable to
 //! react to Ctrl+C. A caught disposition installed with `sigaction` is instead reset to the default

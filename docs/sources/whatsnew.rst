@@ -88,6 +88,7 @@ read correctly and written back unchanged. SAM files produced by mappers always
 include optional fields, so they are not affected.
 
 **Fixes and improvements:**
+
 * ``ngless -p`` now prints plain values (e.g., ``ngless -pe '1 + 2'`` prints
   ``3``), and ``write()`` accepts plain values when writing to ``STDOUT``.
 * User configuration files now take precedence over ``/etc/ngless.conf`` (see

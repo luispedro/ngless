@@ -34,11 +34,12 @@ source_suffix = {
 # ones.
 extensions = ['myst_parser']
 
+# Generate anchors for Markdown headings (up to level 3), so that links such as
+# `stdlib.md#samtools-module` can be checked by Sphinx.
+myst_heading_anchors = 3
+
 # Add any paths that contain templates here, relative to this directory.
 templates_path = ['_templates']
-
-# The suffix of source filenames.
-source_suffix = ['.rst', '.md']
 
 # The encoding of source files.
 #source_encoding = 'utf-8'
@@ -118,8 +119,6 @@ if has_guzzle:
         # specified, then no sitemap will be built.
         "base_url": "https://ngless.readthedocs.io",
 
-        # Visible levels of the global TOC; -1 means unlimited
-        "globaltoc_depth": 2,
 
         # If False, expand all TOC entries
         "globaltoc_collapse": False,
