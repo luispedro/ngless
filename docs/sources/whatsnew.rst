@@ -19,6 +19,11 @@ stream it instead.
   output in memory: the reads are streamed to minimap2, and its output is sorted
   on disk when it is large. On 2 million read pairs (1.5 GB of SAM), peak memory
   went from 3.8 GB to 0.7 GB (what minimap2 itself uses). The output is the same.
+* Low memory mode (``map(..., block_size_megabases=...)``) now merges the
+  results from the different blocks while streaming. Previously, it loaded them
+  all into memory, which could use more memory than the mapping itself. On
+  500,000 read pairs mapped against five blocks, peak memory went from 5.3 GB to
+  0.87 GB (what bwa itself uses). The output is the same.
 * ``map`` is faster: the reads are sent to the mapper in large buffered writes
   (previously, one system call per line). On 2 million read pairs with ``-j8``,
   bwa went from 93 to 86 seconds and minimap2 from 38 to 33 seconds.

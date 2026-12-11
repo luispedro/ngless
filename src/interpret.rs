@@ -2129,38 +2129,9 @@ impl Interpreter {
     /// Merge partial SAM files from block mapping, keeping the best alignment(s) per read (mirrors
     /// `mergeSamFiles` + `mergeSAMGroups MSBestOnly`). Headers from every partial are preserved.
     fn merge_sam_files(&self, partials: &[PathBuf]) -> NgResult<PathBuf> {
-        let mut headers: Vec<String> = Vec::new();
-        let mut per_file: Vec<Vec<Vec<SamLine>>> = Vec::new();
-        for p in partials {
-            let mut groups = Vec::new();
-            for item in group_sam_stream(&p.to_string_lossy(), true)? {
-                match item? {
-                    SamItem::Header(h) => headers.push(h),
-                    SamItem::Data(g) => groups.push(g.into_iter().map(|(s, _)| s).collect()),
-                }
-            }
-            per_file.push(groups);
-        }
-        let mut out = String::new();
-        for h in &headers {
-            out.push_str(h);
-            out.push('\n');
-        }
-        let ngroups = per_file.first().map(|g| g.len()).unwrap_or(0);
-        if per_file.iter().any(|g| g.len() != ngroups) {
-            return Err(NgError::new(
-                NgErrorType::DataError,
-                "Merging unsynced SAM files (not implemented yet)".to_string(),
-            ));
-        }
-        for gi in 0..ngroups {
-            let combined: Vec<SamLine> = per_file.iter().flat_map(|g| g[gi].clone()).collect();
-            for l in merge_sam_group(&combined)? {
-                out.push_str(&encode_sam_line(&l));
-                out.push('\n');
-            }
-        }
-        self.write_sam_temp(&out)
+        let out = self.new_temp_path("selected_", "sam")?;
+        merge_sam_files_to(partials, &out, &self.temp_files)?;
+        Ok(out)
     }
 
     /// `__merge_samfiles([f1, f2, ...])`: merge several SAM files into one mapped read set
@@ -4334,6 +4305,126 @@ fn split_fasta(block_size: i64, ifile: &str, ofile_base: &str) -> NgResult<Vec<S
     Ok(chunks)
 }
 
+/// Merge the partial SAM files of block mapping into `out` (see `Interpreter::merge_sam_files`),
+/// streaming: only one read group per input is held in memory at a time. The inputs are
+/// read-name-synchronised (every partial was mapped from the same reads, in the same order), so the
+/// i-th read group of every input is merged into the i-th output group.
+///
+/// The output is every input's header lines (input by input), then the merged groups. Each input's
+/// *leading* header lines are written up front; should an input have header lines after its first
+/// alignment (not valid SAM, but accepted), the output is rewritten at the end to keep all the
+/// headers first, via a temporary file from `temp`.
+fn merge_sam_files_to(
+    partials: &[PathBuf],
+    out_path: &Path,
+    temp: &crate::tempfiles::TempFiles,
+) -> NgResult<()> {
+    let io_err = |e: std::io::Error| {
+        NgError::new(
+            NgErrorType::SystemError,
+            format!("Could not write merged SAM {}: {e}", out_path.display()),
+        )
+    };
+    struct Input {
+        groups: sam::SamGroups,
+        headers: Vec<String>,
+        late_headers: bool,
+    }
+    impl Input {
+        /// The next read group (as its parsed records), collecting any header lines on the way.
+        fn next_group(&mut self) -> NgResult<Option<Vec<SamLine>>> {
+            for item in self.groups.by_ref() {
+                match item? {
+                    SamItem::Header(h) => {
+                        self.late_headers = true;
+                        self.headers.push(h);
+                    }
+                    SamItem::Data(g) => return Ok(Some(g.into_iter().map(|(s, _)| s).collect())),
+                }
+            }
+            Ok(None)
+        }
+    }
+
+    let mut inputs = Vec::with_capacity(partials.len());
+    let mut current: Vec<Option<Vec<SamLine>>> = Vec::with_capacity(partials.len());
+    for p in partials {
+        let mut input = Input {
+            groups: group_sam_stream(&p.to_string_lossy(), true)?,
+            headers: Vec::new(),
+            late_headers: false,
+        };
+        let first = input.next_group()?;
+        // Headers before the first group are the leading ones, not late ones.
+        input.late_headers = false;
+        current.push(first);
+        inputs.push(input);
+    }
+
+    let mut out = std::io::BufWriter::with_capacity(
+        1 << 20,
+        std::fs::File::create(out_path).map_err(io_err)?,
+    );
+    for input in &inputs {
+        for h in &input.headers {
+            out.write_all(h.as_bytes()).map_err(io_err)?;
+            out.write_all(b"\n").map_err(io_err)?;
+        }
+    }
+    let leading_headers: Vec<usize> = inputs.iter().map(|i| i.headers.len()).collect();
+
+    loop {
+        let n_done = current.iter().filter(|g| g.is_none()).count();
+        if n_done == current.len() {
+            break;
+        }
+        if n_done > 0 {
+            return Err(NgError::new(
+                NgErrorType::DataError,
+                "Merging unsynced SAM files (not implemented yet)".to_string(),
+            ));
+        }
+        let combined: Vec<SamLine> = current.iter_mut().flat_map(|g| g.take().unwrap()).collect();
+        for l in merge_sam_group(&combined)? {
+            out.write_all(encode_sam_line(&l).as_bytes())
+                .map_err(io_err)?;
+            out.write_all(b"\n").map_err(io_err)?;
+        }
+        for (input, g) in inputs.iter_mut().zip(current.iter_mut()) {
+            *g = input.next_group()?;
+        }
+    }
+    out.flush().map_err(io_err)?;
+    drop(out);
+
+    if inputs.iter().any(|i| i.late_headers) {
+        // Rewrite as all the headers, then the merged groups (which follow the leading headers).
+        let skip: u64 = inputs
+            .iter()
+            .zip(&leading_headers)
+            .flat_map(|(i, &n)| &i.headers[..n])
+            .map(|h| h.len() as u64 + 1)
+            .sum();
+        let tmp = temp.new_file("selected_", "sam")?;
+        {
+            let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(io_err)?);
+            for input in &inputs {
+                for h in &input.headers {
+                    w.write_all(h.as_bytes()).map_err(io_err)?;
+                    w.write_all(b"\n").map_err(io_err)?;
+                }
+            }
+            let mut body = std::fs::File::open(out_path).map_err(io_err)?;
+            std::io::Seek::seek(&mut body, std::io::SeekFrom::Start(skip)).map_err(io_err)?;
+            std::io::copy(&mut body, &mut w).map_err(io_err)?;
+            w.flush().map_err(io_err)?;
+        }
+        std::fs::rename(&tmp, out_path).map_err(io_err)?;
+        temp.remove_if_temporary(&tmp);
+    }
+    Ok(())
+}
+
 /// Merge the alignment records of one read across block-partial files, keeping the best match(es)
 /// (mirrors `mergeSAMGroups MSBestOnly` with the post-1.1 behaviour). Records are partitioned into
 /// first-in-pair, second-in-pair and singleton, and within each partition only the alignments with
@@ -6057,6 +6148,78 @@ mod tests {
         assert_eq!(seqs[0].length, 8);
         assert_eq!(seqs[0].record, ">seq1 desc\nACGT\nACGT\n");
         assert_eq!(seqs[1].length, 6);
+    }
+
+    /// Run [`merge_sam_files_to`] on the given SAM texts (in a fresh temp dir) and return the
+    /// merged output and the number of files left in the temp dir.
+    fn merge_sams(inputs: &[&str]) -> (NgResult<String>, usize) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ngless-merge-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temp = crate::tempfiles::TempFiles::new(&dir, false);
+        let paths: Vec<PathBuf> = inputs
+            .iter()
+            .map(|text| {
+                let p = temp.new_file("in.", "sam").unwrap();
+                std::fs::write(&p, text).unwrap();
+                p
+            })
+            .collect();
+        let out = temp.new_file("out.", "sam").unwrap();
+        let r = merge_sam_files_to(&paths, &out, &temp)
+            .map(|()| std::fs::read_to_string(&out).unwrap());
+        let n_files = std::fs::read_dir(&dir).unwrap().count();
+        drop(temp);
+        let _ = std::fs::remove_dir_all(&dir);
+        (r, n_files - inputs.len() - 1)
+    }
+
+    const MERGE_A: &str = "@HD\tVN:1.0\n@SQ\tSN:a\tLN:100\n\
+        r1\t0\ta\t1\t60\t10M\t*\t0\t0\tACGTACGTAC\tIIIIIIIIII\tNM:i:2\n\
+        r2\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tIIII\n";
+    const MERGE_B: &str = "@SQ\tSN:b\tLN:100\n\
+        r1\t0\tb\t5\t60\t10M\t*\t0\t0\tACGTACGTAC\tIIIIIIIIII\tNM:i:0\n\
+        r2\t0\tb\t1\t60\t4M\t*\t0\t0\tACGT\tIIII\tNM:i:0\n";
+
+    #[test]
+    fn merge_sam_files_keeps_best_per_read() {
+        let (out, left) = merge_sams(&[MERGE_A, MERGE_B]);
+        let out = out.unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 5);
+        assert_eq!(
+            &lines[..3],
+            ["@HD\tVN:1.0", "@SQ\tSN:a\tLN:100", "@SQ\tSN:b\tLN:100"]
+        );
+        // r1: fewer mismatches in b; r2: aligned (b) beats unaligned (a).
+        assert!(lines[3].starts_with("r1\t0\tb\t5\t"), "{}", lines[3]);
+        assert!(lines[4].starts_with("r2\t0\tb\t1\t"), "{}", lines[4]);
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn merge_sam_files_moves_late_headers_first() {
+        let late_a = MERGE_A.replace("\nr2\t", "\n@CO\tlate\nr2\t");
+        let (out, left) = merge_sams(&[&late_a, MERGE_B]);
+        let (expected, _) = merge_sams(&[MERGE_A, MERGE_B]);
+        let expected = expected
+            .unwrap()
+            .replacen("@SQ\tSN:b", "@CO\tlate\n@SQ\tSN:b", 1);
+        assert_eq!(out.unwrap(), expected);
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn merge_sam_files_rejects_unsynced_inputs() {
+        let longer = format!("{MERGE_B}r3\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tIIII\n");
+        assert!(merge_sams(&[MERGE_A, &longer]).0.is_err());
+        assert!(merge_sams(&[&longer, MERGE_A]).0.is_err());
+        // No inputs: an empty output.
+        assert_eq!(merge_sams(&[]).0.unwrap(), "");
     }
 
     #[test]
