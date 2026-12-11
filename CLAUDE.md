@@ -122,6 +122,10 @@ Domain subsystems (called from the interpreter):
   transparent gzip/bzip2/zstd/plain I/O via `open_read` and `StreamWriter`.
 - `sam.rs`, `mapper.rs`, `minimap2.rs`, `samtools.rs` — mapping and SAM/BAM handling.
 - `count.rs`, `gff.rs`, `select.rs` — feature counting, GFF parsing, SAM record filtering.
+- `paste.rs` — merging count tables (`collect()`, `__paste`): a streaming merge-join on the
+  feature name, falling back to sorting the inputs on disk when they are not sorted.
+- `extsort.rs` — bounded-memory (external) line sort, spilling sorted runs to temp files; used
+  for minimap2's SAM output and by `paste.rs`.
 - `reference.rs` — reference-database resolution / auto-download (tar + HTTP via `ureq`).
 - `parallel.rs` — in-process compute parallelism: the `--jobs`/`--threads` thread config and
   `par_for_each_ordered` (order-preserving persistent worker pool, pipelined). Its callers

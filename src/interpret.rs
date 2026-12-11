@@ -1167,7 +1167,7 @@ impl Interpreter {
                 self.execute_lock1(name, &expr_v, &argvs)
             }
             "collect" => self.execute_collect(&expr_v, &argvs),
-            "__paste" => execute_paste(&expr_v, &argvs),
+            "__paste" => execute_paste(&expr_v, &argvs, &self.temp_files),
             "assemble" => self.execute_assemble(&expr_v, &argvs),
             "orf_find" => self.execute_orf_find(&expr_v, &argvs),
             "__check_ofile" => execute_check_ofile(&expr_v, &argvs),
@@ -2574,8 +2574,7 @@ impl Interpreter {
                 partial_file(&current)
             ),
         );
-        let body = crate::compression::read_bytes(&path.to_string_lossy())?;
-        crate::compression::write_bytes_atomic(&partial_file(&current), &body)?;
+        copy_durably(&path.to_string_lossy(), &partial_file(&current))?;
 
         // Collect once every needed partial is present (checked in reverse, as Haskell does).
         let can_collect = allneeded
@@ -2604,9 +2603,15 @@ impl Interpreter {
                 Some(&hash),
             )?;
             let inputs: Vec<String> = allneeded.iter().map(|e| partial_file(e)).collect();
-            let merged = paste_counts(&comments, false, &allneeded, &inputs)?;
-            crate::output::trace(lno, &format!("Pasted. Will move result to {ofile}"));
-            crate::compression::write_bytes_atomic(&ofile, merged.as_bytes())?;
+            crate::paste::paste_counts(
+                &ofile,
+                true,
+                &comments,
+                &allneeded,
+                &inputs,
+                &self.temp_files,
+            )?;
+            crate::output::trace(lno, &format!("Pasted into {ofile}"));
         } else {
             // Not all partials are present: this is the normal case when the parallel module is
             // driven one sample per ngless invocation. Mirrors Haskell's `executeCollect`, which
@@ -4706,7 +4711,11 @@ fn get_lock(
 }
 
 /// `__paste()` (mirrors `executePaste`): merge a set of counts files into `ofile`.
-fn execute_paste(expr: &NGLessObject, args: &[(String, NGLessObject)]) -> NgResult<NGLessObject> {
+fn execute_paste(
+    expr: &NGLessObject,
+    args: &[(String, NGLessObject)],
+    temp: &crate::tempfiles::TempFiles,
+) -> NgResult<NGLessObject> {
     eprintln!("Calling __paste which is an internal function, exposed for testing only");
     let inputs: Vec<String> = match expr {
         NGLessObject::List(items) => items
@@ -4738,75 +4747,31 @@ fn execute_paste(expr: &NGLessObject, args: &[(String, NGLessObject)]) -> NgResu
             .collect::<NgResult<Vec<_>>>()?,
         _ => return Err(NgError::script("__paste arguments: headers is required")),
     };
-    let matching_rows = matches!(
-        lookup_arg(args, "matching_rows"),
-        Some(NGLessObject::Bool(true))
-    );
-    let merged = paste_counts(&[], matching_rows, &headers, &inputs)?;
-    crate::compression::write_bytes(&ofile, merged.as_bytes())?;
+    // `matching_rows` is accepted for parity with Haskell, but not needed: the merge by index is
+    // correct either way.
+    crate::paste::paste_counts(&ofile, false, &[], &headers, &inputs, temp)?;
     Ok(NGLessObject::Void)
 }
 
-/// Merge a set of counts files (mirrors `pasteCounts`). Each input contributes its value columns,
-/// keyed by the first (TAB-delimited) field; rows missing from an input are filled with zeros.
-/// The output is `# <comment>` lines, then a header line (`\t` + `headers`), then the merged rows
-/// in ascending index order. `matching_rows` is accepted for parity but the (index-merging) path
-/// is correct in both cases when the inputs are consistent.
-fn paste_counts(
-    comments: &[String],
-    _matching_rows: bool,
-    headers: &[String],
-    inputs: &[String],
-) -> NgResult<String> {
-    use std::collections::BTreeSet;
-    // For each input file: number of value columns, and a map index -> payload (the bytes from the
-    // first TAB onward, i.e. including the leading TAB).
-    let mut per_file: Vec<(usize, std::collections::HashMap<String, String>)> =
-        Vec::with_capacity(inputs.len());
-    let mut all_indices: BTreeSet<String> = BTreeSet::new();
-    for input in inputs {
-        let content = crate::compression::read_to_string(input)?;
-        let mut lines = content.lines();
-        let header = lines.next().unwrap_or("");
-        let ncols = header.matches('\t').count();
-        let mut map = std::collections::HashMap::new();
-        for line in lines {
-            if line.is_empty() {
-                continue;
-            }
-            let tab = line.find('\t').ok_or_else(|| {
-                NgError::new(NgErrorType::DataError, "Line does not have a TAB character")
-            })?;
-            let (index, payload) = line.split_at(tab);
-            all_indices.insert(index.to_string());
-            map.insert(index.to_string(), payload.to_string());
-        }
-        per_file.push((ncols, map));
-    }
-    let mut out = String::new();
-    for c in comments {
-        out.push_str("# ");
-        out.push_str(c);
-        out.push('\n');
-    }
-    out.push('\t');
-    out.push_str(&headers.join("\t"));
-    out.push('\n');
-    for index in &all_indices {
-        out.push_str(index);
-        for (ncols, map) in &per_file {
-            match map.get(index) {
-                Some(p) => out.push_str(p),
-                None => {
-                    for _ in 0..*ncols {
-                        out.push_str("\t0");
-                    }
-                }
-            }
-        }
-        out.push('\n');
-    }
-    Ok(out)
+/// Copy `src` to `dst` (decompressing and recompressing by extension), atomically and durably:
+/// through a temporary sibling that is `fsync`ed and then renamed (as `collect()` needs for its
+/// partial files, which concurrent runs read).
+fn copy_durably(src: &str, dst: &str) -> NgResult<()> {
+    crate::compression::write_atomically(dst, |target| {
+        let err = |e: std::io::Error| {
+            NgError::new(
+                NgErrorType::SystemError,
+                format!("Could not write {dst}: {e}"),
+            )
+        };
+        let mut r = crate::compression::open_read(src)?;
+        let mut w = crate::compression::StreamWriter::create_at(target, dst)?;
+        std::io::copy(&mut r, &mut w).map_err(err)?;
+        w.finish()?;
+        std::fs::File::open(target)
+            .and_then(|f| f.sync_all())
+            .map_err(err)
+    })
 }
 
 /// Run an external command, inheriting stderr, and fail with a clear error on a non-zero exit or

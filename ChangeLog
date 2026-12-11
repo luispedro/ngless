@@ -18,6 +18,11 @@ Unreleased
 	memory, which defeated the purpose of the mode. On 500k read pairs mapped
 	against 5 blocks: peak memory 5.3 GB -> 0.87 GB (now bwa's own), 98s -> 78s.
 	The output is unchanged.
+	* `collect()` merges the per-sample count tables while streaming (a
+	merge-join on the feature names) instead of loading all of them into memory,
+	so memory no longer grows with the number of samples or features. Merging
+	300 tables of 100k features: 20s and 2.8 GB -> 2.1s and 52 MB. Tables that are
+	not sorted by feature name are sorted on disk first. The output is unchanged.
 	* `map()` is faster: the reads are now sent to the mapper (bwa or minimap2)
 	in large buffered writes instead of one system call per line. On 2M read
 	pairs with `-j8`: bwa 93s -> 86s; minimap2 38s -> 33s.

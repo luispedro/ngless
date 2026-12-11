@@ -106,7 +106,7 @@ pub fn read_to_string(path: &str) -> NgResult<String> {
 
 /// True when `path` can be written via a temporary sibling and an atomic `rename`. STDOUT and
 /// other `/dev/*` device paths cannot be a rename target, so they are written in place.
-fn is_renameable_dest(path: &str) -> bool {
+pub(crate) fn is_renameable_dest(path: &str) -> bool {
     !path.starts_with("/dev/")
 }
 
@@ -276,6 +276,30 @@ pub fn open_read(path: &str) -> NgResult<Box<dyn BufRead>> {
         Compress::Zstd => Box::new(StreamReader::spawn(Box::new(
             zstd::stream::read::Decoder::new(f).map_err(io_err(path))?,
         ))),
+    })
+}
+
+/// Like [`open_read`], but decompressing on the calling thread, with a small buffer. For when many
+/// files are open at once (e.g. merging hundreds of count tables), where [`open_read`]'s thread and
+/// read-ahead (several MiB) per file would add up.
+pub fn open_read_inline(path: &str) -> NgResult<Box<dyn BufRead>> {
+    const BUF: usize = 64 << 10;
+    let f = File::open(path).map_err(io_err(path))?;
+    Ok(match detect(path) {
+        Compress::None => Box::new(BufReader::with_capacity(BUF, f)),
+        Compress::Gzip => Box::new(BufReader::with_capacity(BUF, MultiGzDecoder::new(f))),
+        Compress::Bzip2 => Box::new(BufReader::with_capacity(
+            BUF,
+            bzip2::read::MultiBzDecoder::new(f),
+        )),
+        Compress::Xz => Box::new(BufReader::with_capacity(
+            BUF,
+            xz2::read::XzDecoder::new_multi_decoder(f),
+        )),
+        Compress::Zstd => Box::new(BufReader::with_capacity(
+            BUF,
+            zstd::stream::read::Decoder::new(f).map_err(io_err(path))?,
+        )),
     })
 }
 

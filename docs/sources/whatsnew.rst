@@ -24,6 +24,10 @@ stream it instead.
   all into memory, which could use more memory than the mapping itself. On
   500,000 read pairs mapped against five blocks, peak memory went from 5.3 GB to
   0.87 GB (what bwa itself uses). The output is the same.
+* ``collect()`` no longer loads every sample's counts into memory to merge them,
+  so its memory use does not grow with the number of samples or features.
+  Merging 300 samples with 100,000 features each went from 20 seconds and 2.8 GB
+  of memory to 2 seconds and 52 MB. The output is the same.
 * ``map`` is faster: the reads are sent to the mapper in large buffered writes
   (previously, one system call per line). On 2 million read pairs with ``-j8``,
   bwa went from 93 to 86 seconds and minimap2 from 38 to 33 seconds.

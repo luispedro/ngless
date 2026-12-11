@@ -17,24 +17,15 @@
 //!     bounded memory, spilling sorted runs to temporary files when the output is large (see
 //!     [`sort_sam_file`]).
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::io::{BufReader, BufWriter, Write};
+use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
 
 use crate::errors::{NgError, NgErrorType, NgResult};
+use crate::extsort::{self, read_line, Sorter};
 use crate::tempfiles::TempFiles;
-
-/// Alignment-line bytes sorted in memory at a time; larger outputs are sorted in runs of this
-/// size, spilled to temporary files and merged.
-const SORT_CHUNK_BYTES: usize = 256 << 20;
-
-/// The most sorted runs merged at once (each holds an open file); with more, the runs are first
-/// merged in groups of this size.
-const MAX_MERGE_FANIN: usize = 128;
 
 /// The minimap2 binary to invoke.
 pub fn minimap2_bin() -> String {
@@ -160,12 +151,18 @@ pub fn call_mapper(
 /// lines in their original order, then sort the remaining (alignment) lines bytewise-ascending.
 /// Lines are split on `\n` and every output line ends with one.
 ///
-/// Memory is bounded by [`SORT_CHUNK_BYTES`]: when the alignment lines do not fit, sorted runs are
-/// spilled to temporary files in `temp` and merged. `input` is removed (if it is a temporary file
-/// of `temp`) as soon as it has been read, so that it and the runs are not on disk at the same
+/// Memory is bounded (see [`crate::extsort`]): when the alignment lines do not fit, sorted runs
+/// are spilled to temporary files in `temp` and merged. `input` is removed (if it is a temporary
+/// file of `temp`) as soon as it has been read, so that it and the runs are not on disk at the same
 /// time.
 pub fn sort_sam_file(input: &Path, output: &Path, temp: &TempFiles) -> NgResult<()> {
-    sort_sam_file_with(input, output, temp, SORT_CHUNK_BYTES, MAX_MERGE_FANIN)
+    sort_sam_file_with(
+        input,
+        output,
+        temp,
+        extsort::DEFAULT_CHUNK_BYTES,
+        extsort::DEFAULT_MAX_FANIN,
+    )
 }
 
 fn sort_sam_file_with(
@@ -183,138 +180,33 @@ fn sort_sam_file_with(
     };
     let mut reader = BufReader::with_capacity(1 << 20, File::open(input).map_err(io_err)?);
     let mut out = BufWriter::with_capacity(1 << 20, File::create(output).map_err(io_err)?);
+    let mut sorter = Sorter::with_limits(
+        temp,
+        "minimap2_sort_run.",
+        extsort::whole_line,
+        chunk_bytes,
+        max_fanin,
+    );
 
     // The header is the leading run of lines starting with `@`; it is written as is.
     let mut line = Vec::new();
-    let mut chunk = LineChunk::default();
     while read_line(&mut reader, &mut line).map_err(io_err)? {
         if line.first() == Some(&b'@') {
             out.write_all(&line).map_err(io_err)?;
             out.write_all(b"\n").map_err(io_err)?;
         } else {
-            chunk.push(&line);
+            sorter.push(&line).map_err(io_err)?;
             break;
         }
     }
-    let mut runs: Vec<PathBuf> = Vec::new();
     while read_line(&mut reader, &mut line).map_err(io_err)? {
-        chunk.push(&line);
-        if chunk.data.len() >= chunk_bytes {
-            runs.push(write_run(&mut chunk, temp).map_err(io_err)?);
-        }
+        sorter.push(&line).map_err(io_err)?;
     }
     drop(reader);
     temp.remove_if_temporary(input);
 
-    if runs.is_empty() {
-        // Everything fitted in memory (the common case): no temporary files.
-        chunk.sort();
-        chunk.write_to(&mut out).map_err(io_err)?;
-    } else {
-        if !chunk.lines.is_empty() {
-            runs.push(write_run(&mut chunk, temp).map_err(io_err)?);
-        }
-        drop(chunk);
-        while runs.len() > max_fanin {
-            let mut merged = Vec::with_capacity(runs.len().div_ceil(max_fanin));
-            for group in runs.chunks(max_fanin) {
-                let path = temp.new_file("minimap2_sort_run.", "sam")?;
-                let mut w = BufWriter::new(File::create(&path).map_err(io_err)?);
-                merge_runs(group, &mut w).map_err(io_err)?;
-                w.flush().map_err(io_err)?;
-                for r in group {
-                    temp.remove_if_temporary(r);
-                }
-                merged.push(path);
-            }
-            runs = merged;
-        }
-        merge_runs(&runs, &mut out).map_err(io_err)?;
-        for r in &runs {
-            temp.remove_if_temporary(r);
-        }
-    }
+    sorter.finish(&mut out).map_err(io_err)?;
     out.flush().map_err(io_err)
-}
-
-/// Read the next line into `line` (cleared first), without its `\n`. Returns `false` at EOF.
-fn read_line<R: BufRead>(reader: &mut R, line: &mut Vec<u8>) -> std::io::Result<bool> {
-    line.clear();
-    if reader.read_until(b'\n', line)? == 0 {
-        return Ok(false);
-    }
-    if line.last() == Some(&b'\n') {
-        line.pop();
-    }
-    Ok(true)
-}
-
-/// A batch of lines stored contiguously (one allocation, rather than one per line).
-#[derive(Default)]
-struct LineChunk {
-    data: Vec<u8>,
-    /// `(start, end)` of each line in `data`.
-    lines: Vec<(usize, usize)>,
-}
-
-impl LineChunk {
-    fn push(&mut self, line: &[u8]) {
-        let start = self.data.len();
-        self.data.extend_from_slice(line);
-        self.lines.push((start, self.data.len()));
-    }
-
-    fn sort(&mut self) {
-        let data = &self.data;
-        self.lines
-            .sort_unstable_by(|a, b| data[a.0..a.1].cmp(&data[b.0..b.1]));
-    }
-
-    /// Write the lines, each followed by `\n`, in their current order.
-    fn write_to<W: Write>(&self, out: &mut W) -> std::io::Result<()> {
-        for &(start, end) in &self.lines {
-            out.write_all(&self.data[start..end])?;
-            out.write_all(b"\n")?;
-        }
-        Ok(())
-    }
-}
-
-/// Sort `chunk`, write it to a new temporary file, and empty it (keeping its allocations).
-fn write_run(chunk: &mut LineChunk, temp: &TempFiles) -> std::io::Result<PathBuf> {
-    let path = temp
-        .new_file("minimap2_sort_run.", "sam")
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
-    chunk.sort();
-    let mut w = BufWriter::with_capacity(1 << 20, File::create(&path)?);
-    chunk.write_to(&mut w)?;
-    w.flush()?;
-    chunk.data.clear();
-    chunk.lines.clear();
-    Ok(path)
-}
-
-/// K-way merge of sorted run files (one line per `\n`-terminated line) into `out`.
-fn merge_runs<W: Write>(runs: &[PathBuf], out: &mut W) -> std::io::Result<()> {
-    let mut readers = Vec::with_capacity(runs.len());
-    // Min-heap of (next line, index of the run it came from).
-    let mut heap = BinaryHeap::with_capacity(runs.len());
-    for (i, path) in runs.iter().enumerate() {
-        let mut r = BufReader::with_capacity(256 << 10, File::open(path)?);
-        let mut line = Vec::new();
-        if read_line(&mut r, &mut line)? {
-            heap.push(Reverse((line, i)));
-        }
-        readers.push(r);
-    }
-    while let Some(Reverse((mut line, i))) = heap.pop() {
-        out.write_all(&line)?;
-        out.write_all(b"\n")?;
-        if read_line(&mut readers[i], &mut line)? {
-            heap.push(Reverse((line, i)));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -358,7 +250,12 @@ mod tests {
     }
 
     fn sort(input: &[u8]) -> Vec<u8> {
-        sort_with(input, SORT_CHUNK_BYTES, MAX_MERGE_FANIN).0
+        sort_with(
+            input,
+            extsort::DEFAULT_CHUNK_BYTES,
+            extsort::DEFAULT_MAX_FANIN,
+        )
+        .0
     }
 
     #[test]
@@ -398,7 +295,11 @@ mod tests {
             let name = (x >> 33) % 500;
             input.extend_from_slice(format!("r{name}\t{}\tref\n", (x >> 20) % 3).as_bytes());
         }
-        let (in_memory, left) = sort_with(&input, SORT_CHUNK_BYTES, MAX_MERGE_FANIN);
+        let (in_memory, left) = sort_with(
+            &input,
+            extsort::DEFAULT_CHUNK_BYTES,
+            extsort::DEFAULT_MAX_FANIN,
+        );
         assert_eq!(left, 0);
         // Small chunks: many runs, merged in one pass; then several passes (fan-in 3).
         for (chunk_bytes, max_fanin) in [(500, 1000), (500, 3), (1, 2)] {
