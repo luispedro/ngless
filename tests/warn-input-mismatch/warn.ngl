@@ -1,0 +1,9 @@
+ngless '1.6'
+input = paired('mate1.fq', 'mate2.fq')
+input = preprocess(input) using |read|:
+    read = substrim(read, min_quality=2)
+write(input, ofile='output.fq')
+
+mapped = samfile('mapped.sam')
+counts = count(mapped, gff_file='genes.gff', features=['CDS', 'gene'], subfeatures=['Nme'])
+write(counts, ofile='output.counts.tsv')

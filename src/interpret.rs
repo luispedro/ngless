@@ -646,9 +646,12 @@ pub fn interpret(
     let result: NgResult<()> = (|| {
         for (lno, e) in body {
             interp.cur_lno.store(*lno, Ordering::Relaxed);
+            crate::output::set_current_line(*lno);
             interp.gc_temps();
             crate::output::trace(*lno, &format!("Interpreting [{lno}]: {e:?}"));
-            interp.interpret_top(e)?;
+            interp
+                .interpret_top(e)
+                .map_err(|err| with_script_line(err, *lno))?;
         }
         Ok(())
     })();
@@ -2883,7 +2886,8 @@ impl Interpreter {
         // supplied encoding bypasses `encodingFor`).
         let encoding = match forced {
             Some(e) => e,
-            None => fastq::detect_encoding_stream(crate::compression::open_read(path)?)?,
+            None => fastq::detect_encoding_stream(crate::compression::open_read(path)?)
+                .map_err(fastq::in_file(path))?,
         };
         // With `__perform_qc=False` (set by `qcInPreprocess` when the read set is immediately
         // preprocessed), the statistics fold is deferred to the preprocess's `__input_qc` pass; the
@@ -2891,7 +2895,7 @@ impl Interpreter {
         if perform_qc {
             let mut acc = fastq::FastQStatsAcc::new();
             for r in fastq::fastq_records(crate::compression::open_read(path)?, encoding) {
-                acc.update(&r?);
+                acc.update(&r.map_err(fastq::in_file(path))?);
             }
             self.register_fq_stats_from(label, &acc.finish(), encoding);
         }
@@ -3072,7 +3076,8 @@ impl Interpreter {
     /// become a mate pair; any record that does not pair with its successor is a singleton. The
     /// result is always one pair entry and one singletons entry, even when a file is empty.
     fn uninterleave(&self, path: &str) -> NgResult<ReadSet> {
-        let enc = fastq::detect_encoding_stream(crate::compression::open_read(path)?)?;
+        let enc = fastq::detect_encoding_stream(crate::compression::open_read(path)?)
+            .map_err(fastq::in_file(path))?;
         let (f1, f2, f3) = (
             self.new_temp_path("uninterleave_", "fq")?,
             self.new_temp_path("uninterleave_", "fq")?,
@@ -3198,7 +3203,8 @@ impl Interpreter {
             // the empty-file drop below, so it is always computed.
             let enc3 = match forced {
                 Some(e) => e,
-                None => fastq::detect_encoding_stream(crate::compression::open_read(&p3)?)?,
+                None => fastq::detect_encoding_stream(crate::compression::open_read(&p3)?)
+                    .map_err(fastq::in_file(&p3))?,
             };
             let mut acc3 = fastq::FastQStatsAcc::new();
             for r in fastq::fastq_records(crate::compression::open_read(&p3)?, enc3) {
@@ -3545,6 +3551,7 @@ impl Interpreter {
         // then singles).
         let mut input_accs: Vec<fastq::FastQStatsAcc> = Vec::new();
         for (f1, f2) in &rs.pairs {
+            let names = fastq::MateNameCheck::new(&f1.path, &f2.path);
             let mismatch = |longer: &FastQFilePath, shorter: &FastQFilePath| {
                 NgError::new(
                     NgErrorType::DataError,
@@ -3569,12 +3576,15 @@ impl Interpreter {
                 let mut recs1 = c1.records(enc1);
                 let mut recs2 = c2.records(enc2);
                 loop {
-                    let (r1, r2) = match (recs1.next().transpose()?, recs2.next().transpose()?) {
+                    let r1 = recs1.next().transpose().map_err(fastq::in_file(&f1.path))?;
+                    let r2 = recs2.next().transpose().map_err(fastq::in_file(&f2.path))?;
+                    let (r1, r2) = match (r1, r2) {
                         (Some(r1), Some(r2)) => (r1, r2),
                         (None, None) => break,
                         (Some(_), None) => return Err(mismatch(f1, f2)),
                         (None, Some(_)) => return Err(mismatch(f2, f1)),
                     };
+                    names.check(&r1.header, &r2.header);
                     if input_qc {
                         out.i1.update(&r1);
                         out.i2.update(&r2);
@@ -3609,6 +3619,7 @@ impl Interpreter {
                 BLOCK,
             );
             let mut done = false;
+            let (in_f1, in_f2) = (fastq::in_file(&f1.path), fastq::in_file(&f2.path));
             // Every block but the last of a file is exactly `4 * BLOCK` lines, so blocks stay
             // aligned record-for-record. An exhausted mate yields empty blocks, so a worker sees
             // the asymmetric end of the files (and reports it) in the first block where they differ.
@@ -3620,7 +3631,7 @@ impl Interpreter {
                     Some(Ok(c)) => c,
                     Some(Err(e)) => {
                         done = true;
-                        return Some(Err(e));
+                        return Some(Err(in_f1(e)));
                     }
                     None => Default::default(),
                 };
@@ -3628,7 +3639,7 @@ impl Interpreter {
                     Some(Ok(c)) => c,
                     Some(Err(e)) => {
                         done = true;
-                        return Some(Err(e));
+                        return Some(Err(in_f2(e)));
                     }
                     None => Default::default(),
                 };
@@ -3699,7 +3710,8 @@ impl Interpreter {
                     is.merge(&out.is);
                     Ok(())
                 },
-            )?;
+            )
+            .map_err(fastq::in_file(&fqf.path))?;
             input_accs.push(is);
         }
         w1.finish()?;
@@ -4115,6 +4127,33 @@ fn read_sam_text(path: &str) -> NgResult<String> {
     crate::compression::read_to_string(path)
 }
 
+/// Say which line of the script was executing when a runtime error occurred, unless the message
+/// already mentions it (or the error is not a failure).
+fn with_script_line(e: NgError, lno: usize) -> NgError {
+    // A message that already names a script line ("used in line 7", "Index access on line 2")
+    // is more precise than the line of the enclosing statement.
+    let names_a_line = ["in line ", "on line "].iter().any(|p| {
+        e.message.match_indices(p).any(|(i, _)| {
+            e.message[i + p.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit())
+        })
+    });
+    if matches!(
+        e.kind,
+        NgErrorType::NoErrorExit | NgErrorType::ShouldNotOccur
+    ) || names_a_line
+    {
+        return e;
+    }
+    let msg = format!(
+        "{}\n(while executing line {lno} of the script)",
+        e.message.trim_end()
+    );
+    NgError::new(e.kind, msg)
+}
+
 /// Stream a read set as a single interleaved FASTQ byte stream into `out`, for `bwa mem -p`
 /// (mirrors `interleaveFQs`): each pair is emitted record-by-record (mate 1's record, then
 /// mate 2's), re-normalised to LF line endings; the singleton files are then appended verbatim
@@ -4155,7 +4194,10 @@ fn write_interleaved_inner<W: Write>(rs: &ReadSet, out: &mut W) -> NgResult<()> 
         let n = it.read_line(&mut s).map_err(|e| {
             NgError::new(
                 NgErrorType::DataError,
-                format!("Could not read FastQ input: {e}"),
+                format!(
+                    "Could not read FastQ input: {e}{}",
+                    crate::compression::corrupt_hint(&e)
+                ),
             )
         })?;
         if n == 0 {
@@ -4182,9 +4224,10 @@ fn write_interleaved_inner<W: Write>(rs: &ReadSet, out: &mut W) -> NgResult<()> 
     for (f1, f2) in &rs.pairs {
         let mut a = crate::compression::open_read(&f1.path.to_string_lossy())?;
         let mut b = crate::compression::open_read(&f2.path.to_string_lossy())?;
+        let names = fastq::MateNameCheck::new(&f1.path, &f2.path);
         loop {
-            let q1 = take4(&mut *a)?;
-            let q2 = take4(&mut *b)?;
+            let q1 = take4(&mut *a).map_err(fastq::in_file(&f1.path))?;
+            let q2 = take4(&mut *b).map_err(fastq::in_file(&f2.path))?;
             if q1.is_empty() && q2.is_empty() {
                 break;
             }
@@ -4198,6 +4241,9 @@ fn write_interleaved_inner<W: Write>(rs: &ReadSet, out: &mut W) -> NgResult<()> 
                         f2.path.display()
                     ),
                 ));
+            }
+            if let (Some(h1), Some(h2)) = (q1.first(), q2.first()) {
+                names.check(h1, h2);
             }
             for l in q1.iter().chain(q2.iter()) {
                 out.write_all(l.as_bytes()).map_err(werr)?;

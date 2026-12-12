@@ -16,7 +16,7 @@
 //! an interpreter/config handle (e.g. [`crate::reference`]).
 
 use std::io::{IsTerminal, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -114,6 +114,12 @@ fn config() -> &'static OutputConfig {
         trace: false,
         color: std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
     })
+}
+
+/// Whether output to stderr is coloured (per `--color`, the config file, `NO_COLOR` and whether
+/// stderr is a terminal).
+pub fn color_enabled() -> bool {
+    config().color
 }
 
 /// Whether a message of level `ot` should be printed under the current configuration. Mirrors the
@@ -247,6 +253,18 @@ fn clear_transient_if_needed<W: Write>(out: &mut W) {
 /// `Trace`-level message (shown only under `--trace`); the Rust analogue of `traceStatus`.
 pub fn trace(lno: usize, msg: &str) {
     message(OutputType::Trace, lno, msg);
+}
+
+/// The script line being executed (0 before the interpreter starts). Lets code that runs outside
+/// the interpreter proper (e.g. streaming reads to a mapper) attribute its messages to a line.
+static CURRENT_LINE: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_current_line(lno: usize) {
+    CURRENT_LINE.store(lno, Ordering::Relaxed);
+}
+
+pub fn current_line() -> usize {
+    CURRENT_LINE.load(Ordering::Relaxed)
 }
 
 /// `Debug`-level message (shown under `--trace`, like Haskell's `DebugOutput`).

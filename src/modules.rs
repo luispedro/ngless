@@ -80,6 +80,18 @@ pub struct MethodInfo {
 
 pub use builders::{builtin_functions, builtin_methods, module_constants, module_functions};
 
+/// The standard modules (imported with `import "<name>" version "1.6"`).
+pub const STANDARD_MODULES: &[&str] = &["batch", "minimap2", "mocat", "parallel", "samtools"];
+
+/// The standard module that provides the function `fname`, if any: used to suggest the missing
+/// `import` when a script calls such a function without importing its module.
+pub fn standard_module_providing(fname: &str) -> Option<&'static str> {
+    STANDARD_MODULES.iter().copied().find(|m| {
+        module_functions(m, CURRENT_MODULE_VERSION)
+            .is_some_and(|fs| fs.iter().any(|f| f.name.0 == fname))
+    })
+}
+
 /// The builtin tables live in an inner module so that `use NGLType::*` (which makes `String`,
 /// `Integer`, ... name `NGLType` variants) does not clash with the `std` `String` used in the
 /// struct field types above.

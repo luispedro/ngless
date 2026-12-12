@@ -14,7 +14,7 @@
 //! the parser and the later passes (type checking, validation, transforms, interpretation) all
 //! recurse over the expression tree, and an unbounded depth overflows the stack.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::ast::*;
 use crate::errors::{NgError, NgResult};
@@ -118,21 +118,34 @@ pub fn parse_ngless(fname: &str, req_version: bool, input: &str) -> NgResult<Scr
     let toks = tokenize(fname, input)?;
     let cleaned = cleanup_indents(&toks);
     let mut p = Parser::new(cleaned);
-    let parsed = parse_script(&mut p, fname, req_version);
+    let parsed = parse_script(&mut p, fname, req_version, input);
     if let Some(line) = p.too_deep {
         return Err(NgError::script(format!(
             "Parsing error on '{fname}' (line {line}): expression is nested too deeply (the \
              maximum is {MAX_NESTING} levels)"
         )));
     }
+    if parsed.is_ok() {
+        for line in &p.unindented_blocks {
+            crate::output::warn(
+                *line,
+                &format!(
+                    "In '{fname}', the block starting on line {line} is not indented more than \
+                     the line that opens it (the `if`, `else` or `using` line). Indent it to make \
+                     the structure of the script clear: this may become an error in a future \
+                     version of NGLess."
+                ),
+            );
+        }
+    }
     parsed
 }
 
-fn parse_script(p: &mut Parser, fname: &str, req_version: bool) -> NgResult<Script> {
+fn parse_script(p: &mut Parser, fname: &str, req_version: bool, input: &str) -> NgResult<Script> {
     let header = if req_version {
         Some(
             p.opt(|p| p.ngless_header())
-                .ok_or_else(|| NgError::script("expected ngless version declaration"))?,
+                .ok_or_else(|| missing_header_error(p, fname, input))?,
         )
     } else {
         p.opt(|p| p.ngless_header())
@@ -140,13 +153,87 @@ fn parse_script(p: &mut Parser, fname: &str, req_version: bool) -> NgResult<Scri
     while p.eol().is_some() {}
     let body = p.nglbody()?;
     if !p.at_end() {
-        return Err(NgError::script(format!(
-            "Parsing error on '{}': unexpected token {:?}",
-            fname,
-            p.peek().map(|t| &t.tok)
-        )));
+        return Err(p.syntax_error(fname, input));
     }
     Ok(Script { header, body })
+}
+
+/// The error for a script that does not start with a valid `ngless "x.y"` line.
+fn missing_header_error(p: &Parser, fname: &str, input: &str) -> NgError {
+    let first = p
+        .toks
+        .iter()
+        .find(|t| !matches!(t.tok, Token::NewLine | Token::Indent(_)));
+    let detail = match first {
+        Some(t) if t.tok == Token::Reserved("ngless".into()) => {
+            let next = p.toks.iter().skip_while(|x| !std::ptr::eq(*x, t)).nth(1);
+            match next.map(|n| &n.tok) {
+                Some(Token::Expr(Expression::ConstStr(_))) => {
+                    "the version declaration must be on a line of its own".to_string()
+                }
+                _ => "the version must be a quoted string".to_string(),
+            }
+        }
+        Some(_) => "the first line of a script must declare the NGLess version".to_string(),
+        None => "the script is empty".to_string(),
+    };
+    let (line, col) = first.map(|t| (t.line, t.col)).unwrap_or((1, 1));
+    NgError::script(format!(
+        "Parsing error on '{fname}' (line {line}, column {col}): {detail}{}\n\nA script must \
+         start with a version declaration, such as:\n\n    ngless \"1.6\"",
+        source_excerpt(input, line, col)
+    ))
+}
+
+/// The source line `line` with a caret under column `col` (both 1-based), for an error message.
+fn source_excerpt(input: &str, line: usize, col: usize) -> String {
+    match input.lines().nth(line.saturating_sub(1)) {
+        Some(text) => {
+            let pad: String = text
+                .chars()
+                .take(col.saturating_sub(1))
+                .map(|c| if c == '\t' { '\t' } else { ' ' })
+                .collect();
+            format!("\n    {text}\n    {pad}^")
+        }
+        None => String::new(),
+    }
+}
+
+/// A token as the user wrote it, for an error message.
+fn describe_token(tok: &Token) -> String {
+    match tok {
+        Token::NewLine => "end of line".to_string(),
+        Token::Indent(n) => format!("indentation ({n} spaces)"),
+        Token::Operator(c) => format!("'{c}'"),
+        Token::Reserved(r) => format!("keyword '{r}'"),
+        Token::Word(w) => format!("'{w}'"),
+        Token::Bop(b) => format!("operator '{}'", bop_symbol(*b)),
+        Token::Expr(Expression::ConstStr(s)) => format!("string {s:?}"),
+        Token::Expr(Expression::ConstInt(i)) => format!("number {i}"),
+        Token::Expr(Expression::ConstDouble(d)) => format!("number {d}"),
+        Token::Expr(Expression::ConstBool(b)) => {
+            format!("'{}'", if *b { "True" } else { "False" })
+        }
+        Token::Expr(Expression::ConstSymbol(s)) => format!("symbol {{{s}}}"),
+        Token::Expr(Expression::BuiltinConstant(Variable(v))) => format!("'{v}'"),
+        Token::Expr(_) => "a value".to_string(),
+    }
+}
+
+fn bop_symbol(b: BOp) -> &'static str {
+    match b {
+        BOp::Add => "+",
+        BOp::Sub => "-",
+        BOp::Mul => "*",
+        BOp::EQ => "==",
+        BOp::NEQ => "!=",
+        BOp::LT => "<",
+        BOp::LTE => "<=",
+        BOp::GT => ">",
+        BOp::GTE => ">=",
+        BOp::PathAppend => "</>",
+    }
 }
 
 struct Parser {
@@ -165,6 +252,13 @@ struct Parser {
     /// never goes back to an earlier statement.
     memo_base: HashMap<(usize, usize), Option<(Expression, usize)>>,
     memo_binary: HashMap<(usize, usize, u8), Option<(Expression, usize)>>,
+    /// The furthest token position at which a parse attempt failed, and what was expected there
+    /// (for the error message: with full backtracking, the furthest failure is almost always where
+    /// the actual mistake is).
+    furthest: usize,
+    expected: BTreeSet<String>,
+    /// Lines that open a block whose body is not indented more than the enclosing level.
+    unindented_blocks: BTreeSet<usize>,
 }
 
 impl Parser {
@@ -177,7 +271,122 @@ impl Parser {
             too_deep: None,
             memo_base: HashMap::new(),
             memo_binary: HashMap::new(),
+            furthest: 0,
+            expected: BTreeSet::new(),
+            unindented_blocks: BTreeSet::new(),
         }
+    }
+
+    /// Record that `what` was expected at the current position (and was not found).
+    fn expect(&mut self, what: impl Into<String>) {
+        if self.pos > self.furthest {
+            self.furthest = self.pos;
+            self.expected.clear();
+        }
+        if self.pos == self.furthest {
+            self.expected.insert(what.into());
+        }
+    }
+
+    /// Build the error for a script that could not be parsed, located at the furthest failure.
+    fn syntax_error(&self, fname: &str, input: &str) -> NgError {
+        let pos = self.furthest.max(self.pos);
+        let tok = self.toks.get(pos);
+        let (line, col) = match tok {
+            Some(t) => (t.line, t.col),
+            None => {
+                let n = input.lines().count().max(1);
+                (
+                    n,
+                    input
+                        .lines()
+                        .last()
+                        .map(|l| l.chars().count() + 1)
+                        .unwrap_or(1),
+                )
+            }
+        };
+        let found = match tok {
+            Some(t) => describe_token(&t.tok),
+            None => "end of file".to_string(),
+        };
+        let mut msg =
+            format!("Parsing error on '{fname}' (line {line}, column {col}): unexpected {found}");
+        let expected: Vec<&String> = if pos == self.furthest {
+            self.expected.iter().collect()
+        } else {
+            Vec::new()
+        };
+        if !expected.is_empty() && expected.len() <= 4 {
+            let list: Vec<&str> = expected.iter().map(|s| s.as_str()).collect();
+            let list = match list.split_last() {
+                Some((last, [])) => last.to_string(),
+                Some((last, init)) => format!("{} or {last}", init.join(", ")),
+                None => String::new(),
+            };
+            msg.push_str(&format!(" (expected {list})"));
+        }
+        msg.push_str(&source_excerpt(input, line, col));
+        if let Some(hint) = self.hint(pos) {
+            msg.push_str("\n\n");
+            msg.push_str(&hint);
+        }
+        NgError::script(msg)
+    }
+
+    /// A hint for a common mistake around the error position.
+    fn hint(&self, pos: usize) -> Option<String> {
+        let tok_at = |i: usize| self.toks.get(i).map(|t| &t.tok);
+        let here = tok_at(pos);
+        let prev = pos.checked_sub(1).and_then(tok_at);
+        let line = self.toks.get(pos).map(|t| t.line);
+        let first_on_line = line.and_then(|l| {
+            self.toks
+                .iter()
+                .find(|t| t.line == l && !matches!(t.tok, Token::Indent(_)))
+                .map(|t| &t.tok)
+        });
+        let line_starts_with_if = first_on_line == Some(&Token::Reserved("if".into()));
+        let is_word = |t: Option<&Token>, w: &str| matches!(t, Some(Token::Word(x)) if x == w);
+        if is_word(here, "elif") || is_word(prev, "elif") || is_word(first_on_line, "elif") {
+            return Some(
+                "NGLess has no `elif`: use `else:` and then an indented `if` inside it."
+                    .to_string(),
+            );
+        }
+        if here == Some(&Token::Operator('=')) && line_starts_with_if {
+            return Some("To compare two values, use `==` (a single `=` is an assignment).".into());
+        }
+        if here == Some(&Token::Operator('=')) {
+            if let Some(Token::Expr(Expression::BuiltinConstant(Variable(v)))) = prev {
+                return Some(format!(
+                    "`{v}` is a built-in constant and cannot be assigned to."
+                ));
+            }
+            if let Some(Token::Reserved(r)) = prev {
+                return Some(format!(
+                    "`{r}` is a reserved word in NGLess and cannot be used as a variable name."
+                ));
+            }
+        }
+        if is_word(here, "else") || is_word(prev, "else") {
+            return None;
+        }
+        if here == Some(&Token::Reserved("else".into())) {
+            return Some(
+                "An `else` must be at the same indentation as its `if`, and directly follow the \
+                 `if` block."
+                    .to_string(),
+            );
+        }
+        if matches!(here, Some(Token::Indent(_))) {
+            return Some(
+                "The lines of a block must all have the same indentation, and a block is only \
+                 started by a line ending in ':' (`if ...:`, `else:`, `using |x|:`)."
+                    .to_string(),
+            );
+        }
+        None
     }
 
     /// Run `f` one nesting level deeper, failing once [`MAX_NESTING`] is exceeded (or was before).
@@ -261,7 +470,10 @@ impl Parser {
                 self.pos += 1;
                 Some(())
             }
-            _ => None,
+            _ => {
+                self.expect(format!("'{c}'"));
+                None
+            }
         }
     }
 
@@ -275,7 +487,10 @@ impl Parser {
                 self.pos += 1;
                 Some(w)
             }
-            _ => None,
+            _ => {
+                self.expect("a name");
+                None
+            }
         }
     }
 
@@ -288,7 +503,10 @@ impl Parser {
                 self.pos += 1;
                 Some(())
             }
-            _ => None,
+            _ => {
+                self.expect(format!("'{w}'"));
+                None
+            }
         }
     }
 
@@ -301,7 +519,10 @@ impl Parser {
                 self.pos += 1;
                 Some(())
             }
-            _ => None,
+            _ => {
+                self.expect(format!("'{r}'"));
+                None
+            }
         }
     }
 
@@ -314,7 +535,10 @@ impl Parser {
                 self.pos += 1;
                 Some(())
             }
-            _ => None,
+            _ => {
+                self.expect("end of line");
+                None
+            }
         }
     }
 
@@ -360,7 +584,10 @@ impl Parser {
                 self.pos += 1;
                 Some(e)
             }
-            _ => None,
+            _ => {
+                self.expect("a value");
+                None
+            }
         }
     }
 
@@ -374,7 +601,10 @@ impl Parser {
                 self.pos += 1;
                 Some(s)
             }
-            _ => None,
+            _ => {
+                self.expect("a string");
+                None
+            }
         }
     }
 
@@ -717,8 +947,18 @@ impl Parser {
     }
 
     fn block(&mut self) -> Option<Expression> {
+        let opening_line = self.cur_line();
         self.eol()?;
-        let level = self.indentation()?;
+        let level = match self.indentation() {
+            Some(l) => l,
+            None => {
+                self.expect("an indented block");
+                return None;
+            }
+        };
+        if level <= self.level {
+            self.unindented_blocks.insert(opening_line);
+        }
         let outer_level = std::mem::replace(&mut self.level, level);
         let body = self.block_body(level);
         self.level = outer_level;
@@ -729,8 +969,14 @@ impl Parser {
         let first = self.expression()?;
         let mut body = vec![first];
         while let Some(e) = self.opt(|p| {
+            let at = p.pos;
             let level2 = p.indentation()?;
             if level != level2 {
+                // Only a deeper indentation is an error here: a shallower one ends the block.
+                if level2 > level {
+                    p.pos = at;
+                    p.expect(format!("indentation of {level} spaces"));
+                }
                 return None;
             }
             p.expression()
@@ -1443,5 +1689,57 @@ mod tests {
         }
         ifs.push_str(&format!("{}x = 1\n", " ".repeat(MAX_NESTING + 1)));
         assert!(nested_too_deeply(parse_ngless("test", false, &ifs)));
+    }
+
+    fn parse_error(src: &str) -> String {
+        parse_ngless("test.ngl", true, src).unwrap_err().message
+    }
+
+    #[test]
+    fn parse_errors_give_the_position_of_the_mistake() {
+        // A missing ':' is reported where it was expected, not at the start of the statement.
+        let e = parse_error("ngless \"1.6\"\nx = preprocess(y) using |r|\n    r = r\n");
+        assert!(
+            e.contains("(line 2, column 28): unexpected end of line (expected ':')"),
+            "{e}"
+        );
+        // An unclosed parenthesis is reported at the token that follows it.
+        let e = parse_error("ngless \"1.6\"\nx = fastq(\"a.fq\"\nwrite(x, ofile=\"o.fq\")\n");
+        assert!(e.contains("(line 3, column 1): unexpected 'write'"), "{e}");
+        // No Rust debug output.
+        assert!(!e.contains("Some("), "{e}");
+        // The offending line is quoted, with a caret under the column.
+        assert!(e.contains("\n    write(x, ofile=\"o.fq\")\n    ^"), "{e}");
+    }
+
+    #[test]
+    fn parse_errors_give_hints_for_common_mistakes() {
+        let e = parse_error("ngless \"1.6\"\nif 1 = 2:\n    x = 1\n");
+        assert!(e.contains("use `==`"), "{e}");
+        let e = parse_error("ngless \"1.6\"\nif 1 == 2:\n    x = 1\nelif 2 == 3:\n    x = 2\n");
+        assert!(e.contains("no `elif`"), "{e}");
+        let e = parse_error("ngless \"1.6\"\nARGV = 1\n");
+        assert!(e.contains("`ARGV` is a built-in constant"), "{e}");
+        let e = parse_error("ngless \"1.6\"\nif True:\n    x = 1\n      y = 2\n");
+        assert!(
+            e.contains("(line 4, column 1): unexpected indentation (6 spaces)"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn missing_or_malformed_version_header() {
+        let e = parse_error("x = 1\n");
+        assert!(e.contains("test.ngl' (line 1, column 1)"), "{e}");
+        assert!(e.contains("ngless \"1.6\""), "{e}");
+        let e = parse_error("ngless 1.6\nx = 1\n");
+        assert!(e.contains("the version must be a quoted string"), "{e}");
+    }
+
+    #[test]
+    fn unindented_block_body_still_parses() {
+        // Accepted (with a warning) for backwards compatibility.
+        let src = "ngless \"1.6\"\nx = preprocess(y) using |r|:\n    if len(r) < 5:\n    discard\n";
+        assert!(parse_ngless("test", true, src).is_ok());
     }
 }

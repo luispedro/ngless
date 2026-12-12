@@ -1,0 +1,2 @@
+Inputs that are almost certainly wrong, but that ngless processes, warning about them:
+mates whose read names do not match, and count() features/attributes absent from the GFF.

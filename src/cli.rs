@@ -460,8 +460,13 @@ fn report_fatal_error(e: &crate::errors::NgError) {
         }
         _ => {}
     }
-    eprintln!("{RED}{e}");
-    eprintln!("{RESET}");
+    if output::color_enabled() {
+        eprintln!("{RED}{e}");
+        eprintln!("{RESET}");
+    } else {
+        eprintln!("{e}");
+        eprintln!();
+    }
 }
 
 /// Expand clustered / attached-value short options into canonical separate tokens, mirroring
@@ -1009,12 +1014,19 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
                 if matches!(m, crate::ast::ModInfo::Import { .. })
                     && !crate::external_modules::is_known_module(m.name())
                 {
-                    let suggestion = crate::suggestion::suggestion_message(
-                        m.name(),
-                        crate::external_modules::KNOWN_MODULES,
-                    );
+                    let known: Vec<&str> = crate::modules::STANDARD_MODULES
+                        .iter()
+                        .chain(crate::external_modules::KNOWN_MODULES.iter())
+                        .copied()
+                        .collect();
+                    let suggestion = crate::suggestion::suggestion_message(m.name(), &known);
+                    let suggestion = if suggestion.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n\t{suggestion}")
+                    };
                     return Err(NgError::script(format!(
-                        "Module '{}' is not known.\n\t{suggestion}\n\tTo import local modules, use \
+                        "Module '{}' is not known.{suggestion}\n\tTo import local modules, use \
                          \"local import\"",
                         m.name(),
                     )));

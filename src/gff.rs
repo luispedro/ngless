@@ -52,7 +52,7 @@ fn parse_strand(c: char) -> NgResult<GffStrand> {
         '-' => Ok(GffStrand::Neg),
         '?' => Ok(GffStrand::Unknown),
         u => Err(data_error(format!(
-            "Parsing GFF line: unhandled value for strand ({u})"
+            "strand (column 7) must be one of '+', '-', '.' or '?', found '{u}'"
         ))),
     }
 }
@@ -61,21 +61,33 @@ fn parse_strand(c: char) -> NgResult<GffStrand> {
 pub fn read_gff_line(line: &str) -> NgResult<GffLine> {
     let cols: Vec<&str> = line.split('\t').collect();
     if cols.len() != 9 {
-        return Err(data_error(format!("unexpected line in GFF: {line:?}")));
+        let hint = if cols.len() < 9 && line.contains(' ') {
+            " (columns must be separated by TAB characters, not spaces)"
+        } else {
+            ""
+        };
+        return Err(data_error(format!(
+            "expected 9 TAB-separated columns, found {}{hint}: {line:?}",
+            cols.len()
+        )));
     }
     let start = cols[3].parse::<i64>().map_err(|_| {
         data_error(format!(
-            "Could not parse GFF line (reading start): {line:?}"
+            "start position (column 4) is not an integer ({:?}): {line:?}",
+            cols[3]
         ))
     })?;
-    let end = cols[4]
-        .parse::<i64>()
-        .map_err(|_| data_error(format!("Could not parse GFF line (reading end): {line:?}")))?;
+    let end = cols[4].parse::<i64>().map_err(|_| {
+        data_error(format!(
+            "end position (column 5) is not an integer ({:?}): {line:?}",
+            cols[4]
+        ))
+    })?;
     let strand = match cols[6].chars().next() {
         Some(c) => parse_strand(c)?,
         None => {
             return Err(data_error(
-                "Could not parse GFF line (empty strand field)".into(),
+                "strand (column 7) is empty: it must be one of '+', '-', '.' or '?'".into(),
             ))
         }
     };

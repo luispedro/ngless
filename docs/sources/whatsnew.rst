@@ -87,6 +87,32 @@ page and as a ``citations.txt`` file. See :doc:`backwards`.
   of the shorter file, and the extra reads of the longer one were lost (while
   still being counted in the input QC statistics).
 
+**Error messages:** errors point at the problem more precisely, and some mistakes
+that were silent now give a warning.
+
+* Parse errors give the line and column of the mistake, what was expected, and
+  the offending line of the script, with hints for common mistakes (``elif``,
+  ``=`` instead of ``==``, a missing or unquoted ``ngless "1.6"`` line).
+  Previously, they reported only the start of the statement, using internal
+  names (``unexpected token Some(Indent(6))``).
+* Type errors show types and expressions as they are written in NGLess
+  (``[String]``, ``len(r) < "45"``).
+* Calling ``lock1``, ``load_mocat_sample`` or ``samtools_sort`` without
+  importing their module suggests the ``import`` line.
+* Using the block variable of ``preprocess(...) using |r|:`` after the block is
+  caught when the script is checked (including by ``ngless -n``).
+* Errors in input files name the file (and, for GFF files, the line); a FASTA
+  file passed to ``fastq()`` and a ``.gz`` file that is not gzip-compressed are
+  reported as such. Errors that occur while the script runs say which line of
+  the script was executing.
+* New warnings: the reads of two paired-end files have different names (the
+  files are probably not mates, or are not in the same order); ``count()`` is
+  asked for a feature type or attribute that the GFF file does not contain; an
+  unknown key in the configuration file or in a ``module.yaml``; and a block
+  whose body is not indented.
+* Error messages are no longer coloured when colour is disabled (for example,
+  when stderr is redirected to a file).
+
 **Parallel module:** ``lock1``, ``run_for_all``, ``run_for_all_samples`` and
 ``collect`` reject a list in which two entries would be stored under the same
 lock file name (``/`` and ``\`` are replaced by ``_``, so ``a/b`` and ``a_b``

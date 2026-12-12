@@ -749,18 +749,117 @@ fn load_from_dir(name: &str, version: &str, dir: PathBuf) -> NgResult<ExternalMo
             format!("Could not read module file {}: {e}", yaml.display()),
         )
     })?;
+    // A malformed module file is an error in the module (as a script error is in the script),
+    // not a failure to access a resource.
     let raw: RawModule = serde_yaml::from_str(&text).map_err(|e| {
-        NgError::new(
-            NgErrorType::SystemError,
-            format!(
-                "Could not load module file {}. Error was `{e}`",
-                yaml.display()
-            ),
-        )
+        NgError::script(format!(
+            "Could not load module file {}. Error was `{e}`",
+            yaml.display()
+        ))
     })?;
+    if let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&text) {
+        for key in unknown_module_keys(&value) {
+            crate::output::warn(
+                0,
+                &format!(
+                    "Unknown key '{key}' in module file {} (it is ignored).",
+                    yaml.display()
+                ),
+            );
+        }
+    }
     let module = ExternalModule::from_raw(raw, dir)?;
     check_compatible(name, version, &module)?;
     Ok(module)
+}
+
+/// Keys of a `module.yaml` that the loader does not know (and so ignores), as `path.to.key`. Such a
+/// key is most likely a typo (`functionz:`), which would otherwise only show up later as, e.g., an
+/// unknown function.
+fn unknown_module_keys(v: &serde_yaml::Value) -> Vec<String> {
+    const MODULE: &[&str] = &[
+        "name",
+        "version",
+        "min-ngless-version",
+        "init",
+        "functions",
+        "references",
+        "citation",
+        "citations",
+    ];
+    const MIN_VERSION: &[&str] = &["min-version", "reason"];
+    const INIT: &[&str] = &["init_cmd", "init_args"];
+    const FUNCTION: &[&str] = &["nglName", "arg0", "arg1", "additional", "return"];
+    const ARG: &[&str] = &[
+        "name",
+        "required",
+        "atype",
+        "allowed",
+        "def",
+        "when-true",
+        "expand_searchpath",
+        "filetype",
+        "can_gzip",
+        "can_bzip2",
+        "can_stream",
+    ];
+    const RETURN: &[&str] = &["rtype", "name", "extension"];
+    const REFERENCE: &[&str] = &[
+        "rtype",
+        "name",
+        "fasta-file",
+        "gtf-file",
+        "map-file",
+        "name-version",
+        "url",
+        "has-gtf",
+        "has-mapfile",
+    ];
+    fn check(v: &serde_yaml::Value, known: &[&str], path: &str, out: &mut Vec<String>) {
+        if let Some(m) = v.as_mapping() {
+            for k in m.keys().filter_map(|k| k.as_str()) {
+                if !known.contains(&k) {
+                    out.push(format!("{path}{k}"));
+                }
+            }
+        }
+    }
+    fn items(v: &serde_yaml::Value, key: &str) -> Vec<serde_yaml::Value> {
+        v.get(key)
+            .and_then(|x| x.as_sequence())
+            .cloned()
+            .unwrap_or_default()
+    }
+    let mut out = Vec::new();
+    check(v, MODULE, "", &mut out);
+    if let Some(mv) = v.get("min-ngless-version") {
+        check(mv, MIN_VERSION, "min-ngless-version.", &mut out);
+    }
+    if let Some(init) = v.get("init") {
+        check(init, INIT, "init.", &mut out);
+    }
+    for f in items(v, "functions") {
+        let fname = f
+            .get("nglName")
+            .and_then(|n| n.as_str())
+            .unwrap_or("?")
+            .to_string();
+        let path = format!("functions[{fname}].");
+        check(&f, FUNCTION, &path, &mut out);
+        if let Some(a) = f.get("arg1") {
+            check(a, ARG, &format!("{path}arg1."), &mut out);
+        }
+        for a in items(&f, "additional") {
+            check(&a, ARG, &format!("{path}additional."), &mut out);
+        }
+        if let Some(r) = f.get("return") {
+            check(r, RETURN, &format!("{path}return."), &mut out);
+        }
+    }
+    for r in items(v, "references") {
+        check(&r, REFERENCE, "references.", &mut out);
+    }
+    out
 }
 
 /// The module version names a directory (`Modules/<name>.ngm/<version>`), into which a known

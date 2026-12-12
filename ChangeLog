@@ -1,4 +1,35 @@
 Unreleased
+	* Parse errors give the line and column where parsing failed, what was
+	expected there, and the offending source line with a caret (they used
+	to show only Rust debug output, such as `Some(Indent(6))`, located at
+	the start of the statement). Common mistakes get a hint: `elif`, `=`
+	in a condition, assigning to `ARGV`, a missing or unquoted version line.
+	An unterminated string points at the string that ran across lines.
+	* Type and validation errors show types and expressions as written in
+	NGLess (`[String]`, `len(r) < "45"`) instead of Rust debug output.
+	* Calling a function from a standard module without importing it (e.g.,
+	`lock1`) suggests the `import`; a misspelled module name gets a "did you
+	mean".
+	* Using a block variable (the `r` in `using |r|:`) after its block is a
+	validation error (caught by `ngless -n`); before, it failed when run,
+	with a misleading message.
+	* A block whose body is not indented more than the line that opens it
+	(`if ...:` followed by a line at the same indentation) gives a warning.
+	* Warn when the two files of a paired-end read set have reads with
+	different names (in `preprocess` and `map`), as they are then probably
+	not mates of each other or not in the same order.
+	* `count()` with a GFF file warns about a requested feature type that the
+	file does not contain, or an attribute that none of its lines has (the
+	result would have no counts for them).
+	* Data errors name the file (FASTQ, SAM, GFF) and, for GFF, the line and
+	column; a FASTA file given as FASTQ, and a file named `.gz` (or `.bz2`,
+	`.xz`, `.zst`) that is not compressed in that format, are reported as
+	such. Runtime errors say which line of the script was executing.
+	* Unknown keys in the configuration file and in a module's `module.yaml`
+	give a warning (they were silently ignored).
+	* Fatal error messages are only coloured when colour is enabled
+	(`--color`, `NO_COLOR`, or stderr is a terminal); before, they always
+	included the escape codes.
 	* Expressions may be nested at most 256 levels deep (parentheses, lists,
 	function arguments, `not`, a chain of binary operators, `if`/`using`
 	blocks...); a deeper script is a parse error. Very deeply nested scripts

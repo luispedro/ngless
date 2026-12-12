@@ -184,7 +184,7 @@ impl TypeChecker {
                         Ok(Some(t))
                     } else {
                         self.error_in_line(format!(
-                            "Incompatible types detected for variable '{v}': previously assigned to type {t:?}, now being detected as {t2:?}"
+                            "Incompatible types detected for variable '{v}': previously assigned to type {t}, now being detected as {t2}"
                         ));
                         Ok(Some(t))
                     }
@@ -229,7 +229,9 @@ impl TypeChecker {
         }
         if a != b {
             self.error_in_line(format!(
-                "Assigning type {b:?} to a variable that has type {a:?}"
+                "Assigning a value of type {} to a variable that has type {}",
+                type_name(&b),
+                type_name(&a)
             ));
         }
     }
@@ -380,7 +382,8 @@ impl TypeChecker {
         let t = self.ngl_type_of(e)?;
         if t.as_ref() != Some(&NGLType::Bool) {
             self.error_in_line(format!(
-                "Expected boolean expression, got {t:?} for expression {e:?}"
+                "Expected a boolean (True/False) expression, but `{e}` has type {}",
+                type_name(&t)
             ));
         }
         Ok(Some(NGLType::Bool))
@@ -393,7 +396,8 @@ impl TypeChecker {
         let t = self.ngl_type_of(e)?;
         if t.as_ref() != Some(&NGLType::Integer) {
             self.error_in_line(format!(
-                "Expected integer expression, got {t:?} for expression {e:?}"
+                "Expected an integer expression, but `{e}` has type {}",
+                type_name(&t)
             ));
         }
         Ok(Some(NGLType::Integer))
@@ -406,7 +410,8 @@ impl TypeChecker {
             t
         } else {
             self.error_in_line(format!(
-                "Expected numeric expression, got {t:?} for expression {e:?}"
+                "Expected a numeric expression, but `{e}` has type {}",
+                type_name(&t)
             ));
             Some(NGLType::Double) // a decent guess most of the time
         }
@@ -483,7 +488,10 @@ impl TypeChecker {
             Some(NGLType::List(btype)) => Ok((false, Some(*btype))),
             Some(NGLType::Read) => Ok((true, Some(NGLType::Read))),
             other => {
-                self.error_in_line(format!("List expected. Type {other:?} provided."));
+                self.error_in_line(format!(
+                    "Expected a list, but `{e}` has type {}.",
+                    type_name(&other)
+                ));
                 Ok((false, Some(NGLType::Void)))
             }
         }
@@ -502,11 +510,19 @@ impl TypeChecker {
             1 => Ok(matched.into_iter().next().unwrap()),
             0 => {
                 let names: Vec<&str> = self.functions.iter().map(|f| f.name.0.as_str()).collect();
-                self.error_in_line(format!(
-                    "Unknown function '{}'. {}",
-                    fn_.0,
-                    crate::suggestion::suggestion_message(&fn_.0, &names)
-                ));
+                let hint = match crate::modules::standard_module_providing(&fn_.0) {
+                    Some(m) => format!(
+                        "It is provided by the '{m}' module: add `import \"{m}\" version \"{}\"` \
+                         after the `ngless` line.",
+                        crate::modules::CURRENT_MODULE_VERSION
+                    ),
+                    None if fn_.0 == "motus" => "It is provided by the motus module, which must \
+                        be downloaded and then imported with `local import \"motus\"`."
+                        .to_string(),
+                    None => crate::suggestion::suggestion_message(&fn_.0, &names),
+                };
+                let msg = format!("Unknown function '{}'. {hint}", fn_.0);
+                self.error_in_line(msg.trim_end().to_string());
                 Err(self.cannot_continue())
             }
             _ => {
@@ -537,7 +553,7 @@ impl TypeChecker {
             _ => match self.ngl_type_of(self_e)? {
                 None => {
                     self.error_in_line(format!(
-                        "Cannot disambiguate method `{}` as it is called on an expression of unknown type ({self_e:?}).",
+                        "Cannot disambiguate method `{}` as it is called on an expression of unknown type (`{self_e}`).",
                         m.0
                     ));
                     Err(self.cannot_continue())
@@ -576,7 +592,7 @@ impl TypeChecker {
                 }
                 None => {
                     self.error_in_line(format!(
-                        "While checking types for function {}.\n\tCould not infer type of argument (saw :{arg:?})",
+                        "While checking types for function {}.\n\tCould not infer the type of the argument `{arg}`.",
                         f.0
                     ));
                     Err(self.cannot_continue())
@@ -598,7 +614,7 @@ impl TypeChecker {
             (Union(ts), t) => {
                 if !ts.iter().any(|et| trivial_convertable(et, t)) {
                     self.error_in_line(format!(
-                        "Function '{}' can take any of {ts:?} but the input is of illegal type {t:?}.",
+                        "Function '{}' takes {etype}, but the input has type {t}.",
                         f.0
                     ));
                 }
@@ -606,7 +622,7 @@ impl TypeChecker {
             (t, t2) => {
                 if !trivial_convertable(t2, t) {
                     self.error_in_line(format!(
-                        "Bad type in function call (function '{}' expects {t:?} got {t2:?}).",
+                        "Bad type in function call (function '{}' expects {t} got {t2}).",
                         f.0
                     ));
                 }
@@ -649,7 +665,7 @@ impl TypeChecker {
             (Some(ai), Some(t2)) => {
                 if !trivial_convertable(&t2, &ai.atype) {
                     self.error_in_line(format!(
-                        "Bad argument type in {ferr}, argument {v:?} (expected {:?} got {t2:?}).",
+                        "Bad argument type in {ferr}, argument '{v}' (expected {} got {t2}).",
                         ai.atype
                     ));
                 }
@@ -661,9 +677,7 @@ impl TypeChecker {
     fn require_type(&mut self, def_t: NGLType, e: &Expression) -> TR<NGLType> {
         match self.ngl_type_of(e)? {
             None => {
-                self.error_in_line(format!(
-                    "Could not infer required type of expression ({e:?})"
-                ));
+                self.error_in_line(format!("Could not infer the type of `{e}`"));
                 Ok(def_t)
             }
             Some(t) => Ok(t),
@@ -683,7 +697,7 @@ impl TypeChecker {
         let stype = self.require_type(req_self.clone(), self_e)?;
         if stype != req_self {
             self.error_in_line(format!(
-                "Wrong type for method {}. This method is defined for type {req_self:?}, but expression ({self_e:?}) has type {stype:?}",
+                "Wrong type for method {}. This method is defined for type {req_self}, but `{self_e}` has type {stype}.",
                 m.0
             ));
         }
@@ -694,12 +708,13 @@ impl TypeChecker {
         match (actual_type, req_arg) {
             (None, _) => {}
             (Some(_), None) => self.error_in_line(format!(
-                "Method {} does not take any unnamed argument (saw {arg:?})",
-                m.0
+                "Method {} does not take any unnamed argument (saw `{}`)",
+                m.0,
+                arg.map(|a| a.to_string()).unwrap_or_default()
             )),
             (Some(t), Some(t2)) => {
                 if t != t2 {
-                    self.error_in_line(format!("Method {} expects type {t2:?} got {t:?}", m.0));
+                    self.error_in_line(format!("Method {} expects type {t2} got {t}", m.0));
                 }
             }
         }
@@ -848,7 +863,7 @@ fn num_pair_result(ta: Option<NGLType>, tb: Option<NGLType>) -> Option<NGLType> 
 /// A type for an error message (`unknown` when it could not be inferred).
 fn type_name(t: &Option<NGLType>) -> std::string::String {
     match t {
-        Some(t) => format!("{t:?}"),
+        Some(t) => t.to_string(),
         None => "unknown".into(),
     }
 }

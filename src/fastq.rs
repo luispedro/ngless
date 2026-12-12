@@ -47,6 +47,67 @@ pub struct ReadSet {
     pub singletons: Vec<FastQFilePath>,
 }
 
+/// The name the mates of a pair share: the header's first word, without the leading `@` and
+/// without a trailing mate suffix (`/1`, `.2`, `_1`, ...). Illumina's `@NAME 1:N:0:...` and
+/// `@NAME 2:N:0:...` both give `NAME`, as do the older `@NAME/1` and `@NAME/2`.
+pub fn mate_name(header: &str) -> &str {
+    let h = header.strip_prefix('@').unwrap_or(header);
+    let first = h
+        .split(|c: char| c.is_ascii_whitespace())
+        .next()
+        .unwrap_or("");
+    let b = first.as_bytes();
+    if b.len() >= 3
+        && b[b.len() - 1].is_ascii_digit()
+        && matches!(b[b.len() - 2], b'/' | b'.' | b'_')
+    {
+        &first[..first.len() - 2]
+    } else {
+        first
+    }
+}
+
+/// Watches the mates of one pair of FASTQ files and warns (once) when two records read together
+/// do not have the same read name: a sign that the files are not actually paired, or are not in
+/// the same order. Safe to share between the worker threads processing the pair.
+pub struct MateNameCheck {
+    warned: std::sync::atomic::AtomicBool,
+    file1: String,
+    file2: String,
+}
+
+impl MateNameCheck {
+    pub fn new(file1: &std::path::Path, file2: &std::path::Path) -> Self {
+        MateNameCheck {
+            warned: std::sync::atomic::AtomicBool::new(false),
+            file1: file1.display().to_string(),
+            file2: file2.display().to_string(),
+        }
+    }
+
+    pub fn check(&self, header1: &str, header2: &str) {
+        use std::sync::atomic::Ordering;
+        if self.warned.load(Ordering::Relaxed) || mate_name(header1) == mate_name(header2) {
+            return;
+        }
+        if !self.warned.swap(true, Ordering::Relaxed) {
+            crate::output::warn(
+                crate::output::current_line(),
+                &format!(
+                    "The paired-end FastQ files '{}' and '{}' do not seem to be paired: read {} \
+                     is paired with read {}, which has a different name. Check that the files \
+                     are mates of each other and are in the same order (only the first such \
+                     pair is reported).",
+                    self.file1,
+                    self.file2,
+                    header1.trim_end(),
+                    header2.trim_end()
+                ),
+            );
+        }
+    }
+}
+
 impl FastQEncoding {
     pub fn offset(self) -> i32 {
         match self {
@@ -311,6 +372,19 @@ fn malformed_record(header: &str, msg: String) -> NgError {
     )
 }
 
+/// Add the name of the FastQ file to a data error (which is raised while parsing a stream, and so
+/// does not know which file it came from). Other errors (e.g. IO errors, which already name the
+/// file) are returned unchanged.
+pub fn in_file(path: impl AsRef<std::path::Path>) -> impl Fn(NgError) -> NgError {
+    let path = path.as_ref().display().to_string();
+    move |e: NgError| {
+        if e.kind != NgErrorType::DataError || e.message.starts_with("In FastQ file '") {
+            return e;
+        }
+        NgError::new(e.kind, format!("In FastQ file '{path}': {}", e.message))
+    }
+}
+
 /// Validate and decode one 4-line FASTQ record. This is shared by every decoder ([`fq_decode`],
 /// [`FastqReader`] and [`RawFastqRecords`]) so they accept and reject exactly the same input:
 /// the header must start with `@`, the separator with `+`, the sequence must be printable ASCII
@@ -403,7 +477,10 @@ fn read_norm_line<R: BufRead>(reader: &mut R) -> NgResult<Option<String>> {
     let n = reader.read_line(&mut s).map_err(|e| {
         NgError::new(
             NgErrorType::DataError,
-            format!("Could not read FastQ input: {e}"),
+            format!(
+                "Could not read FastQ input: {e}{}",
+                crate::compression::corrupt_hint(&e)
+            ),
         )
     })?;
     if n == 0 {
@@ -538,7 +615,10 @@ impl<R: BufRead> Iterator for RawFastqChunks<R> {
                     self.done = true;
                     return Some(Err(NgError::new(
                         NgErrorType::DataError,
-                        format!("Could not read FastQ input: {e}"),
+                        format!(
+                            "Could not read FastQ input: {e}{}",
+                            crate::compression::corrupt_hint(&e)
+                        ),
                     )));
                 }
             }
@@ -720,10 +800,19 @@ impl FastQStatsAcc {
 pub fn detect_encoding_stream<R: BufRead>(mut reader: R) -> NgResult<FastQEncoding> {
     let mut minv: u8 = 255;
     let mut maxv: u8 = 0;
+    let mut first = true;
     loop {
         // A record needs all four lines; a short tail just ends the scan (no error).
-        if read_norm_line(&mut reader)?.is_none() {
-            break;
+        match read_norm_line(&mut reader)? {
+            None => break,
+            Some(h) if first && h.starts_with('>') => {
+                return Err(NgError::new(
+                    NgErrorType::DataError,
+                    "The file starts with '>', so it looks like a FASTA file, but a FastQ file \
+                     (with quality scores) was expected.",
+                ))
+            }
+            Some(_) => first = false,
         }
         if read_norm_line(&mut reader)?.is_none() {
             break;
@@ -953,6 +1042,27 @@ pub fn unique_reads<R: BufRead, W: std::io::Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mate_names() {
+        assert_eq!(mate_name("@r1/1"), "r1");
+        assert_eq!(mate_name("@r1/2"), "r1");
+        assert_eq!(mate_name("@SRR1.7.1 7 length=100"), "SRR1.7");
+        assert_eq!(mate_name("@M0:1:FC:1:1:2:3 1:N:0:ACGT"), "M0:1:FC:1:1:2:3");
+        assert_eq!(mate_name("@M0:1:FC:1:1:2:3 2:N:0:ACGT"), "M0:1:FC:1:1:2:3");
+        assert_eq!(mate_name("@r10"), "r10");
+        assert_ne!(mate_name("@r1/1"), mate_name("@a/2"));
+    }
+
+    #[test]
+    fn fasta_is_not_fastq() {
+        let e = detect_encoding_stream(">c1\nACGT\n>c2\nACGT\n".as_bytes()).unwrap_err();
+        assert!(
+            e.message.contains("looks like a FASTA file"),
+            "{}",
+            e.message
+        );
+    }
 
     fn reads3() -> Vec<ShortRead> {
         vec![

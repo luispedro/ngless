@@ -58,6 +58,12 @@ declare `ngless "1.6"` to run.
   been processed, the other was silently skipped and its column in the
   `collect()` output repeated the first one's results. Lock file names are
   unchanged, so runs started with an earlier version can be resumed.
+- Using the variable of a block (the `r` in `preprocess(...) using |r|:`)
+  after the block is an error when the script is checked (since NGLess 1.7),
+  so `ngless -n` reports it. Before, such a script passed validation and only
+  failed when the line was run. A block whose body is not indented more than
+  its `if`/`else`/`using` line is still accepted, with a warning: its
+  structure is ambiguous, so it may become an error in a later version.
 - `count()` with a `functional_map` normalizes by gene length per gene, as
   MOCAT does (since NGLess 1.7): a feature's `{normed}` value is the sum, over
   the genes annotated with it, of each gene's count divided by its length.

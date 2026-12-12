@@ -101,9 +101,76 @@ fn io_err(path: &str) -> impl Fn(std::io::Error) -> NgError + '_ {
     }
 }
 
+/// A hint to add to a read error that is typical of a truncated or corrupt compressed file.
+pub fn corrupt_hint(e: &std::io::Error) -> &'static str {
+    match e.kind() {
+        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::InvalidInput => {
+            " (the file may be truncated or corrupt)"
+        }
+        _ => "",
+    }
+}
+
+/// Open `path` for reading, checking that a file whose name says it is compressed (`.gz`, ...)
+/// really starts with that format's magic bytes. Otherwise, the decoder fails with an unhelpful
+/// message such as "unexpected end of file" or "invalid gzip header".
+fn open_checked(path: &str) -> NgResult<File> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = File::open(path).map_err(io_err(path))?;
+    let (name, ext, ok): (&str, &str, fn(&[u8]) -> bool) = match detect(path) {
+        Compress::None => return Ok(f),
+        Compress::Gzip => ("gzip", ".gz", |m| m.starts_with(&[0x1f, 0x8b])),
+        Compress::Bzip2 => ("bzip2", ".bz2", |m| m.starts_with(b"BZh")),
+        Compress::Xz => ("xz", ".xz", |m| {
+            m.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0x00])
+        }),
+        Compress::Zstd => ("zstd", ".zst", |m| {
+            // A zstd frame, or a skippable frame (0x184D2A50 to 0x184D2A5F, little-endian).
+            m.starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
+                || (m.len() >= 4 && m[0] & 0xf0 == 0x50 && m[1..4] == [0x2a, 0x4d, 0x18])
+        }),
+    };
+    // Only regular files can be peeked at and rewound (not, e.g., a named pipe), and an empty
+    // file is left to the decoder.
+    if !f
+        .metadata()
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false)
+    {
+        return Ok(f);
+    }
+    let mut magic = Vec::with_capacity(6);
+    (&mut f)
+        .take(6)
+        .read_to_end(&mut magic)
+        .map_err(io_err(path))?;
+    f.seek(SeekFrom::Start(0)).map_err(io_err(path))?;
+    if ok(&magic) {
+        return Ok(f);
+    }
+    let looks_like = match magic.first() {
+        Some(b'@') => " It looks like an uncompressed FastQ file.",
+        Some(b'>') => " It looks like an uncompressed FASTA file.",
+        Some(c) if c.is_ascii_graphic() => " It looks like an uncompressed text file.",
+        _ => "",
+    };
+    let ext = if path.ends_with(".zstd") {
+        ".zstd"
+    } else {
+        ext
+    };
+    Err(NgError::new(
+        NgErrorType::DataError,
+        format!(
+            "File '{path}' is not {name}-compressed, although its name ends in '{ext}'.{looks_like} \
+             Rename it, or compress it."
+        ),
+    ))
+}
+
 /// Read a (possibly compressed) file fully into a byte vector, decompressing by extension.
 pub fn read_bytes(path: &str) -> NgResult<Vec<u8>> {
-    let f = File::open(path).map_err(io_err(path))?;
+    let f = open_checked(path)?;
     let mut buf = Vec::new();
     match detect(path) {
         Compress::None => {
@@ -294,7 +361,7 @@ fn write_all_compressed(
 /// Content-agnostic (no FASTQ/SAM knowledge): the FASTQ record iterator and the SAM line
 /// reader both build on top of this.
 pub fn open_read(path: &str) -> NgResult<Box<dyn BufRead>> {
-    let f = File::open(path).map_err(io_err(path))?;
+    let f = open_checked(path)?;
     Ok(match detect(path) {
         // Uncompressed input has no decode cost, so there is nothing to overlap: read it inline.
         Compress::None => Box::new(BufReader::new(f)),
@@ -323,7 +390,7 @@ pub fn open_read(path: &str) -> NgResult<Box<dyn BufRead>> {
 /// read-ahead (several MiB) per file would add up.
 pub fn open_read_inline(path: &str) -> NgResult<Box<dyn BufRead>> {
     const BUF: usize = 64 << 10;
-    let f = File::open(path).map_err(io_err(path))?;
+    let f = open_checked(path)?;
     Ok(match detect(path) {
         Compress::None => Box::new(BufReader::with_capacity(BUF, f)),
         Compress::Gzip => Box::new(BufReader::with_capacity(BUF, MultiGzDecoder::new(f))),
@@ -728,6 +795,28 @@ impl Write for StreamWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn misnamed_compressed_file_is_reported() {
+        let p = std::env::temp_dir().join(format!("ngless_magic_{}.fq.gz", std::process::id()));
+        let ps = p.to_string_lossy().to_string();
+        std::fs::write(&p, "@r\nACGT\n+\nIIII\n").unwrap();
+        let e = open_read(&ps)
+            .err()
+            .expect("plain text named .gz must be rejected");
+        assert!(
+            e.message.contains("is not gzip-compressed"),
+            "{}",
+            e.message
+        );
+        assert!(e.message.contains("uncompressed FastQ"), "{}", e.message);
+        // A real gzip file, and an empty one, are accepted.
+        write_bytes(&ps, b"@r\nACGT\n+\nIIII\n").unwrap();
+        assert!(open_read(&ps).is_ok());
+        std::fs::write(&p, "").unwrap();
+        assert!(open_read(&ps).is_ok());
+        std::fs::remove_file(&p).ok();
+    }
 
     #[test]
     fn detect_extensions() {

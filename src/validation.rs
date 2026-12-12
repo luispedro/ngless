@@ -504,39 +504,111 @@ fn line_msg(lno: usize, msg: String) -> String {
 
 // --- individual checks ----------------------------------------------------
 
+/// Check that every variable is assigned before it is used. A block variable (`r` in
+/// `preprocess(...) using |r|:`) is only defined inside its block.
 fn validate_variables(constants: &[String], script: &Script) -> Vec<String> {
-    let mut used: Vec<String> = constants.to_vec();
-    let mut errs: Vec<String> = Vec::new();
-    for (_, e) in &script.body {
+    struct Scope<'a> {
+        defined: Vec<String>,
+        /// Block variables seen so far: (variable, function, line).
+        block_vars: Vec<(&'a str, &'a str, usize)>,
+        errs: Vec<String>,
+        lno: usize,
+    }
+    fn walk<'a>(e: &'a Expression, sc: &mut Scope<'a>) {
         match e {
+            Expression::Lookup(_, Variable(v)) => {
+                if !sc.defined.contains(v) {
+                    let msg = match sc.block_vars.iter().find(|(bv, _, _)| bv == v) {
+                        Some((_, f, l)) => format!(
+                            "Variable `{v}` is only defined inside the `using |{v}|:` block of \
+                             `{f}` (line {l}), and cannot be used outside it. To use the result \
+                             of `{f}`, use the variable it is assigned to."
+                        ),
+                        None => format!(
+                            "Could not find variable `{v}`. {}",
+                            crate::suggestion::suggestion_message(v, &sc.defined)
+                        ),
+                    };
+                    sc.errs
+                        .push(format!("Error on line {}: {}", sc.lno, msg.trim_end()));
+                }
+            }
             Expression::Assignment(Variable(v), rhs) => {
-                recursive_analyse(rhs, &mut |x| check_var_usage(x, &mut used, &mut errs));
-                used.push(v.clone());
+                walk(rhs, sc);
+                sc.defined.push(v.clone());
             }
-            _ => recursive_analyse(e, &mut |x| check_var_usage(x, &mut used, &mut errs)),
+            Expression::FunctionCall(FuncName(f), arg, args, block) => {
+                walk(arg, sc);
+                for (_, a) in args {
+                    walk(a, sc);
+                }
+                if let Some(b) = block {
+                    // Only the block variable can be assigned inside a block (see
+                    // `validate_block_assignments`), so nothing defined inside outlives it.
+                    let n = sc.defined.len();
+                    sc.defined.push(b.variable.0.clone());
+                    walk(&b.body, sc);
+                    sc.defined.truncate(n);
+                    sc.block_vars.push((&b.variable.0, f, sc.lno));
+                }
+            }
+            Expression::ListExpression(es) | Expression::Sequence(es) => {
+                for c in es {
+                    walk(c, sc);
+                }
+            }
+            Expression::UnaryOp(_, a) => walk(a, sc),
+            Expression::BinaryOp(_, a, b) => {
+                walk(a, sc);
+                walk(b, sc);
+            }
+            Expression::Condition(c, t, f) => {
+                walk(c, sc);
+                walk(t, sc);
+                walk(f, sc);
+            }
+            Expression::IndexExpression(a, ix) => {
+                walk(a, sc);
+                match ix {
+                    Index::One(i) => walk(i, sc),
+                    Index::Two(a, b) => {
+                        for x in [a, b].into_iter().flatten() {
+                            walk(x, sc);
+                        }
+                    }
+                }
+            }
+            Expression::MethodCall(_, self_e, arg, args) => {
+                walk(self_e, sc);
+                if let Some(a) = arg {
+                    walk(a, sc);
+                }
+                for (_, a) in args {
+                    walk(a, sc);
+                }
+            }
+            Expression::ConstStr(_)
+            | Expression::ConstInt(_)
+            | Expression::ConstDouble(_)
+            | Expression::ConstBool(_)
+            | Expression::ConstSymbol(_)
+            | Expression::BuiltinConstant(_)
+            | Expression::Continue
+            | Expression::Discard
+            | Expression::Optimized(_) => {}
         }
     }
-    errs
-}
-
-fn check_var_usage(e: &Expression, used: &mut Vec<String>, errs: &mut Vec<String>) {
-    match e {
-        Expression::Lookup(_, Variable(v)) => {
-            if !used.contains(v) {
-                errs.push(format!(
-                    "Could not find variable `{v:?}`. {}",
-                    crate::suggestion::suggestion_message(v, used)
-                ));
-            }
-        }
-        Expression::FunctionCall(_, _, _, Some(block)) => {
-            used.push(block.variable.0.clone());
-        }
-        Expression::Assignment(Variable(v), _) => {
-            used.push(v.clone());
-        }
-        _ => {}
+    let mut sc = Scope {
+        defined: constants.to_vec(),
+        block_vars: Vec::new(),
+        errs: Vec::new(),
+        lno: 0,
+    };
+    for (lno, e) in &script.body {
+        sc.lno = *lno;
+        walk(e, &mut sc);
     }
+    sc.errs
 }
 
 fn validate_function_req_args(funcs: &[Function], script: &Script) -> Vec<String> {
@@ -991,6 +1063,12 @@ fn validate_statements(script: &Script) -> Vec<String> {
     }
 
     fn no_effect_msg(e: &Expression) -> String {
+        if let Expression::Discard | Expression::Continue = e {
+            return format!(
+                "`{e}` can only be used inside a block (`preprocess(...) using |read|:` or \
+                 `select(...) using |mr|:`)."
+            );
+        }
         let hint = match e {
             // `x = 5 - 3` used to parse as `x = 5` followed by the statement `-3`; `-` is now a
             // binary operator, but a stray operator can still strand an expression like this.
@@ -999,7 +1077,7 @@ fn validate_statements(script: &Script) -> Vec<String> {
         };
         format!(
             "This expression is not a statement{hint}: its value is computed and then discarded, \
-             which has no effect. Assign it to a variable or remove it. [{e:?}]"
+             which has no effect. Assign it to a variable or remove it: `{e}`"
         )
     }
 
@@ -1039,6 +1117,28 @@ mod tests {
         assert!(
             validate(&funcs(), &[], &script).is_err(),
             "Validation should have errored for:\n{text}"
+        );
+    }
+
+    #[test]
+    fn block_variable_is_not_defined_after_its_block() {
+        let script = parse_ngless(
+            "test",
+            true,
+            "ngless \"1.6\"\ninput = fastq(\"a.fq\")\ninput = preprocess(input) using |r|:\n    \
+             r = substrim(r, min_quality=25)\nwrite(r, ofile=\"o.fq\")\n",
+        )
+        .unwrap();
+        let e = validate(&funcs(), &[], &script).unwrap_err();
+        assert!(
+            e.message
+                .contains("Error on line 5: Variable `r` is only defined inside"),
+            "{e}"
+        );
+        // Inside the block, it is fine.
+        is_ok(
+            "ngless \"1.6\"\ninput = fastq(\"a.fq\")\ninput = preprocess(input) using |r|:\n    \
+               r = substrim(r, min_quality=25)\nwrite(input, ofile=\"o.fq\")\n",
         );
     }
 

@@ -171,3 +171,168 @@ impl fmt::Display for MethodName {
         f.write_str(&self.0)
     }
 }
+
+/// The type as it is written in the NGLess documentation (`ReadSet`, `[String]`, ...), for
+/// error messages.
+impl fmt::Display for NGLType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NGLType::String => f.write_str("String"),
+            NGLType::Integer => f.write_str("Integer"),
+            NGLType::Double => f.write_str("Double"),
+            NGLType::Bool => f.write_str("Bool"),
+            NGLType::Symbol => f.write_str("Symbol"),
+            NGLType::Filename => f.write_str("Filename"),
+            NGLType::Read => f.write_str("Read"),
+            NGLType::ReadSet => f.write_str("ReadSet"),
+            NGLType::MappedRead => f.write_str("MappedRead"),
+            NGLType::MappedReadSet => f.write_str("MappedReadSet"),
+            NGLType::SequenceSet => f.write_str("SequenceSet"),
+            NGLType::Counts => f.write_str("Counts"),
+            NGLType::Void => f.write_str("Void"),
+            NGLType::Any => f.write_str("any type"),
+            NGLType::List(t) => write!(f, "[{t}]"),
+            NGLType::Union(ts) => {
+                let names: Vec<String> = ts.iter().map(|t| t.to_string()).collect();
+                match names.split_last() {
+                    Some((last, [])) => f.write_str(last),
+                    Some((last, init)) => write!(f, "{} or {last}", init.join(", ")),
+                    None => f.write_str("Void"),
+                }
+            }
+        }
+    }
+}
+
+/// The expression written back as (single-line) NGLess source, for error messages. A block body
+/// is abbreviated to `...`.
+impl fmt::Display for Expression {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn kwargs(f: &mut fmt::Formatter<'_>, kws: &[(Variable, Expression)]) -> fmt::Result {
+            for (Variable(k), v) in kws {
+                write!(f, ", {k}={v}")?;
+            }
+            Ok(())
+        }
+        match self {
+            Expression::Lookup(_, Variable(v)) | Expression::BuiltinConstant(Variable(v)) => {
+                f.write_str(v)
+            }
+            Expression::ConstStr(s) => write!(f, "{s:?}"),
+            Expression::ConstInt(i) => write!(f, "{i}"),
+            Expression::ConstDouble(d) => write!(f, "{d}"),
+            Expression::ConstBool(b) => f.write_str(if *b { "True" } else { "False" }),
+            Expression::ConstSymbol(s) => write!(f, "{{{s}}}"),
+            Expression::ListExpression(es) => {
+                f.write_str("[")?;
+                for (i, e) in es.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{e}")?;
+                }
+                f.write_str("]")
+            }
+            Expression::Continue => f.write_str("continue"),
+            Expression::Discard => f.write_str("discard"),
+            Expression::UnaryOp(UOp::Len, e) => write!(f, "len({e})"),
+            Expression::UnaryOp(UOp::Minus, e) => write!(f, "-{e}"),
+            Expression::UnaryOp(UOp::Not, e) => write!(f, "not {e}"),
+            Expression::BinaryOp(op, a, b) => {
+                let sym = match op {
+                    BOp::Add => "+",
+                    BOp::Sub => "-",
+                    BOp::Mul => "*",
+                    BOp::GT => ">",
+                    BOp::GTE => ">=",
+                    BOp::LT => "<",
+                    BOp::LTE => "<=",
+                    BOp::EQ => "==",
+                    BOp::NEQ => "!=",
+                    BOp::PathAppend => "</>",
+                };
+                write!(f, "{a} {sym} {b}")
+            }
+            Expression::Condition(c, _, _) => write!(f, "if {c}: ..."),
+            Expression::IndexExpression(e, Index::One(i)) => write!(f, "{e}[{i}]"),
+            Expression::IndexExpression(e, Index::Two(a, b)) => {
+                write!(f, "{e}[")?;
+                if let Some(a) = a {
+                    write!(f, "{a}")?;
+                }
+                f.write_str(":")?;
+                if let Some(b) = b {
+                    write!(f, "{b}")?;
+                }
+                f.write_str("]")
+            }
+            Expression::Assignment(Variable(v), e) => write!(f, "{v} = {e}"),
+            Expression::FunctionCall(FuncName(name), arg, kws, block) => {
+                write!(f, "{name}({arg}")?;
+                kwargs(f, kws)?;
+                f.write_str(")")?;
+                if let Some(Block {
+                    variable: Variable(v),
+                    ..
+                }) = block
+                {
+                    write!(f, " using |{v}|: ...")?;
+                }
+                Ok(())
+            }
+            Expression::MethodCall(MethodName(m), obj, arg, kws) => {
+                write!(f, "{obj}.{m}(")?;
+                match arg {
+                    Some(a) => {
+                        write!(f, "{a}")?;
+                        kwargs(f, kws)?;
+                    }
+                    None => {
+                        for (i, (Variable(k), v)) in kws.iter().enumerate() {
+                            if i > 0 {
+                                f.write_str(", ")?;
+                            }
+                            write!(f, "{k}={v}")?;
+                        }
+                    }
+                }
+                f.write_str(")")
+            }
+            Expression::Sequence(_) => f.write_str("..."),
+            Expression::Optimized(_) => f.write_str("..."),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn types_and_expressions_display_as_source() {
+        assert_eq!(
+            NGLType::List(Box::new(NGLType::String)).to_string(),
+            "[String]"
+        );
+        assert_eq!(
+            NGLType::Union(vec![NGLType::String, NGLType::Integer, NGLType::Double]).to_string(),
+            "String, Integer or Double"
+        );
+        let e = Expression::MethodCall(
+            MethodName("filter".into()),
+            Box::new(Expression::Lookup(None, Variable("mr".into()))),
+            None,
+            vec![(Variable("min_identity_pc".into()), Expression::ConstInt(90))],
+        );
+        assert_eq!(e.to_string(), "mr.filter(min_identity_pc=90)");
+        let e = Expression::BinaryOp(
+            BOp::LT,
+            Box::new(Expression::UnaryOp(
+                UOp::Len,
+                Box::new(Expression::Lookup(None, Variable("r".into()))),
+            )),
+            Box::new(Expression::ConstStr("45".into())),
+        );
+        assert_eq!(e.to_string(), "len(r) < \"45\"");
+    }
+}

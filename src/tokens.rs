@@ -69,11 +69,15 @@ impl Lexer {
     }
 
     fn err(&self, msg: impl Into<String>) -> NgError {
+        self.err_at(self.line, self.col, msg)
+    }
+
+    fn err_at(&self, line: usize, col: usize, msg: impl Into<String>) -> NgError {
         NgError::script(format!(
             "Tokenization error on '{}' (line {}, column {}): {}",
             self.fname,
-            self.line,
-            self.col,
+            line,
+            col,
             msg.into()
         ))
     }
@@ -116,13 +120,36 @@ impl Lexer {
     }
 }
 
+/// An unterminated string at the end of the file is usually caused by a missing quote much
+/// earlier: the string that should have closed there instead ran on (across lines) to the next
+/// quote. Point at the first string that spans several lines, if any.
+fn unterminated_string_hint(e: NgError, toks: &[PosToken]) -> NgError {
+    if !e.message.contains("unterminated string") {
+        return e;
+    }
+    let multiline = toks
+        .iter()
+        .find(|t| matches!(&t.tok, Token::Expr(Expression::ConstStr(s)) if s.contains('\n')));
+    match multiline {
+        Some(t) => NgError::new(
+            e.kind,
+            format!(
+                "{}\nThe string that starts on line {}, column {} continues over several lines: \
+                 perhaps its closing quote is missing.",
+                e.message, t.line, t.col
+            ),
+        ),
+        None => e,
+    }
+}
+
 pub fn tokenize(fname: &str, input: &str) -> NgResult<Vec<PosToken>> {
     let mut lex = Lexer::new(fname, input);
     let mut out = Vec::new();
     while !lex.at_eof() {
         let line = lex.line;
         let col = lex.col;
-        let tok = next_token(&mut lex)?;
+        let tok = next_token(&mut lex).map_err(|e| unterminated_string_hint(e, &out))?;
         out.push(PosToken { line, col, tok });
     }
     Ok(out)
@@ -248,11 +275,18 @@ fn tstring(lex: &mut Lexer) -> NgResult<Option<Token>> {
         Some('"') => '"',
         _ => return Ok(None),
     };
+    let (start_line, start_col) = (lex.line, lex.col);
     lex.bump();
     let mut s = String::new();
     loop {
         match lex.peek() {
-            None => return Err(lex.err("unterminated string")),
+            None => {
+                return Err(lex.err_at(
+                    start_line,
+                    start_col,
+                    format!("unterminated string (the closing {term} is missing)"),
+                ))
+            }
             Some(c) if c == term => {
                 lex.bump();
                 return Ok(Some(Token::Expr(Expression::ConstStr(s))));
@@ -474,6 +508,18 @@ fn real_eol(lex: &mut Lexer) -> Option<Token> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unterminated_string_points_at_the_runaway_string() {
+        let e = super::tokenize("t.ngl", "x = \"a\ny = \"b\"\n")
+            .unwrap_err()
+            .message;
+        assert!(e.contains("(line 2, column 7): unterminated string"), "{e}");
+        assert!(
+            e.contains("starts on line 1, column 5 continues over several lines"),
+            "{e}"
+        );
+    }
+
     use super::*;
     use crate::ast::Variable;
 

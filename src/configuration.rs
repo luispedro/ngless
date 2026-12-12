@@ -169,9 +169,13 @@ enum CValue {
 }
 
 /// Overlay the parsed key/values onto `config`, mirroring the `lookupDefault`/`lookup` block of
-/// `readConfigFiles`. Unknown keys are ignored (Haskell only reads the keys it knows).
+/// `readConfigFiles`. Unknown keys are ignored (Haskell only reads the keys it knows), but warned
+/// about, as they are most likely typos.
 fn apply(config: &mut Configuration, parsed: &HashMap<String, CValue>, path: &str) -> NgResult<()> {
-    for (key, value) in parsed {
+    let mut keys: Vec<&String> = parsed.keys().collect();
+    keys.sort();
+    for key in keys {
+        let value = &parsed[key];
         match key.as_str() {
             "download-url" => config.download_base_url = as_string(value, key, path)?,
             "global-data-directory" => config.global_data_directory = as_string(value, key, path)?,
@@ -185,11 +189,36 @@ fn apply(config: &mut Configuration, parsed: &HashMap<String, CValue>, path: &st
             "create-report" => config.create_report_directory = as_bool(value, key, path)?,
             "search-path" => config.search_path = as_string_list(value),
             "index-path" => config.index_store_path = Some(as_string(value, key, path)?),
-            _ => {}
+            _ => {
+                // The output layer is not configured yet (the configuration decides, e.g., the
+                // colour), so this is printed directly.
+                let suggestion = crate::suggestion::suggestion_message(key, KNOWN_KEYS);
+                let msg = format!(
+                    "Warning: unknown key '{key}' in configuration file '{path}' (it is \
+                     ignored). {suggestion}"
+                );
+                eprintln!("{}", msg.trim_end());
+            }
         }
     }
     Ok(())
 }
+
+/// The keys [`apply`] understands.
+const KNOWN_KEYS: &[&str] = &[
+    "download-url",
+    "global-data-directory",
+    "user-directory",
+    "user-data-directory",
+    "temporary-directory",
+    "keep-temporary-files",
+    "strict-threads",
+    "color",
+    "print-header",
+    "create-report",
+    "search-path",
+    "index-path",
+];
 
 fn type_error(key: &str, path: &str, expected: &str) -> NgError {
     NgError::script(format!(

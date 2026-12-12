@@ -935,9 +935,18 @@ fn load_gff(path: &str, opts: &CountOpts) -> NgResult<Vec<Annotator>> {
     let text = compression::read_to_string(path)?;
     let gff_lines: Vec<gff::GffLine> = text
         .lines()
-        .filter(|l| !(l.is_empty() || l.starts_with('#')))
-        .map(gff::read_gff_line)
+        .enumerate()
+        .filter(|(_, l)| !(l.is_empty() || l.starts_with('#')))
+        .map(|(i, l)| {
+            gff::read_gff_line(l).map_err(|e| {
+                NgError::new(
+                    e.kind,
+                    format!("Could not parse GFF file '{path}' (line {}): {e}", i + 1),
+                )
+            })
+        })
         .collect::<NgResult<_>>()?;
+    warn_unmatched_gff_features(path, &gff_lines, opts);
 
     let single_feature = opts.features.len() <= 1
         && match &opts.subfeatures {
@@ -957,6 +966,89 @@ fn load_gff(path: &str, opts: &CountOpts) -> NgResult<Vec<Annotator>> {
         }
     }
     Ok(annotators)
+}
+
+/// Warn about requested features that cannot produce any counts: a feature type that no line of
+/// the GFF has, or (for a type that is present) an attribute that none of its lines carries. The
+/// output would then silently be empty (only `-1`), which is almost always a mistake in the script
+/// (e.g. `features=['CDS']` on a gene-only annotation, or `gene_name` for `Name`).
+fn warn_unmatched_gff_features(path: &str, gff_lines: &[gff::GffLine], opts: &CountOpts) {
+    let lno = crate::output::current_line();
+    let types: BTreeSet<&str> = gff_lines.iter().map(|l| l.gtype.as_str()).collect();
+    let types: Vec<&str> = types.into_iter().collect();
+    for f in &opts.features {
+        if !types.contains(&f.as_str()) {
+            crate::output::warn(
+                lno,
+                &format!(
+                    "count(): no line of the GFF file '{path}' has feature type '{f}', so it will \
+                     have no counts. {}The feature types in the file are: {}.",
+                    suggestion_prefix(f, &types),
+                    quoted_list(&types)
+                ),
+            );
+            continue;
+        }
+        let lines: Vec<&gff::GffLine> = gff_lines.iter().filter(|l| l.gtype == *f).collect();
+        let attrs: BTreeSet<&str> = lines
+            .iter()
+            .flat_map(|l| l.attrs.iter().map(|(k, _)| k.as_str()))
+            .collect();
+        let attrs: Vec<&str> = attrs.into_iter().collect();
+        let has = |a: &str| lines.iter().any(|l| l.attrs.iter().any(|(k, _)| k == a));
+        match &opts.subfeatures {
+            None => {
+                if !has("ID") && !has("gene_id") {
+                    crate::output::warn(
+                        lno,
+                        &format!(
+                            "count(): none of the '{f}' lines of the GFF file '{path}' has an \
+                             'ID' or 'gene_id' attribute, so they will have no counts. Use the \
+                             `subfeatures` argument to select another attribute (the attributes \
+                             of these lines are: {}).",
+                            quoted_list(&attrs)
+                        ),
+                    );
+                }
+            }
+            Some(sfs) => {
+                for sf in sfs {
+                    if !has(sf) {
+                        crate::output::warn(
+                            lno,
+                            &format!(
+                                "count(): none of the '{f}' lines of the GFF file '{path}' has \
+                                 the attribute '{sf}' (requested in `subfeatures`), so it will \
+                                 have no counts. {}The attributes of these lines are: {}.",
+                                suggestion_prefix(sf, &attrs),
+                                quoted_list(&attrs)
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn suggestion_prefix(used: &str, valid: &[&str]) -> String {
+    match crate::suggestion::find_suggestion(used, valid) {
+        Some(s) => format!("Did you mean '{}' ({})? ", s.suggestion, s.reason),
+        None => String::new(),
+    }
+}
+
+/// `'a', 'b', 'c'`, truncated after a few entries.
+fn quoted_list(xs: &[&str]) -> String {
+    const MAX: usize = 12;
+    if xs.is_empty() {
+        return "(none)".to_string();
+    }
+    let mut out: Vec<String> = xs.iter().take(MAX).map(|x| format!("'{x}'")).collect();
+    if xs.len() > MAX {
+        out.push(format!("... ({} in total)", xs.len()));
+    }
+    out.join(", ")
 }
 
 /// Build one GFF annotator for a (feature, subfeature) pair.

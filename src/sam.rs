@@ -264,29 +264,40 @@ pub fn is_header_line(line: &str) -> bool {
 /// 11-column line (no optional fields) keeps its qualities in `qual` (Haskell left `qual` empty and
 /// stored the quality string in `extra`, which lost the qualities in `as_reads`).
 pub fn parse_sam_line(line: &str) -> NgResult<SamLine> {
-    fn err(line: &str) -> NgError {
+    let err = |what: &str| {
+        let ncols = line.split('\t').count();
+        let what = if ncols < 11 {
+            format!(
+                "a SAM line must have at least 11 TAB-separated columns, but this one has {ncols}"
+            )
+        } else {
+            what.to_string()
+        };
+        let shown: String = line.chars().take(200).collect();
+        let ellipsis = if shown.len() < line.len() { "..." } else { "" };
         NgError::new(
             NgErrorType::DataError,
-            format!("Could not parse sam line {line:?}"),
+            format!("Could not parse SAM line ({what}): {shown:?}{ellipsis}"),
         )
-    }
+    };
+    let not_int = |col: &str| format!("column {col} must be an integer");
     let r = line;
-    let (qname, r) = take_tab(r).ok_or_else(|| err(line))?;
-    let (flag, r) = read_int_tab(r).ok_or_else(|| err(line))?;
-    let (rname, r) = take_tab(r).ok_or_else(|| err(line))?;
-    let (pos, r) = read_int_tab(r).ok_or_else(|| err(line))?;
-    let (mapq, r) = read_int_tab(r).ok_or_else(|| err(line))?;
-    let (cigar, r) = take_tab(r).ok_or_else(|| err(line))?;
+    let (qname, r) = take_tab(r).ok_or_else(|| err("missing columns"))?;
+    let (flag, r) = read_int_tab(r).ok_or_else(|| err(&not_int("2 (FLAG)")))?;
+    let (rname, r) = take_tab(r).ok_or_else(|| err("missing columns"))?;
+    let (pos, r) = read_int_tab(r).ok_or_else(|| err(&not_int("4 (POS)")))?;
+    let (mapq, r) = read_int_tab(r).ok_or_else(|| err(&not_int("5 (MAPQ)")))?;
+    let (cigar, r) = take_tab(r).ok_or_else(|| err("missing columns"))?;
     if !is_valid_cigar(cigar) {
         return Err(NgError::new(
             NgErrorType::DataError,
-            format!("Invalid CIGAR string {cigar:?} in sam line {line:?}"),
+            format!("Invalid CIGAR string {cigar:?} in SAM line {line:?}"),
         ));
     }
-    let (rnext, r) = take_tab(r).ok_or_else(|| err(line))?;
-    let (pnext, r) = read_int_tab(r).ok_or_else(|| err(line))?;
-    let (tlen, r) = read_int_tab(r).ok_or_else(|| err(line))?;
-    let (seq, r) = take_tab(r).ok_or_else(|| err(line))?;
+    let (rnext, r) = take_tab(r).ok_or_else(|| err("missing columns"))?;
+    let (pnext, r) = read_int_tab(r).ok_or_else(|| err(&not_int("8 (PNEXT)")))?;
+    let (tlen, r) = read_int_tab(r).ok_or_else(|| err(&not_int("9 (TLEN)")))?;
+    let (seq, r) = take_tab(r).ok_or_else(|| err("missing columns"))?;
     let (qual, extra) = take_tab_opt(r);
     Ok(SamLine {
         qname: qname.to_string(),
@@ -617,6 +628,8 @@ pub struct RawSamBlock {
     lookahead: bool,
     /// A read error (or a failed BAM decode) that ends the stream right after `data`.
     error: Option<NgError>,
+    /// The file the block was read from (for error messages).
+    path: std::sync::Arc<str>,
 }
 
 impl RawSamBlock {
@@ -632,6 +645,7 @@ impl RawSamBlock {
             held: None,
             pending_err: None,
             lookahead: self.lookahead,
+            path: &self.path,
         }
     }
 }
@@ -644,12 +658,30 @@ pub struct RawSamItems<'a> {
     /// An error to report once the held item has been yielded.
     pending_err: Option<NgError>,
     lookahead: bool,
+    path: &'a str,
+}
+
+/// Add the name of the SAM file to a data error raised while parsing it.
+pub fn in_file(path: &str) -> impl Fn(NgError) -> NgError + '_ {
+    move |e: NgError| {
+        if e.kind != NgErrorType::DataError || e.message.starts_with("In SAM file '") {
+            return e;
+        }
+        NgError::new(e.kind, format!("In SAM file '{path}': {}", e.message))
+    }
 }
 
 impl Iterator for RawSamItems<'_> {
     type Item = NgResult<SamItem>;
 
     fn next(&mut self) -> Option<NgResult<SamItem>> {
+        let path = self.path;
+        self.next_inner().map(|r| r.map_err(in_file(path)))
+    }
+}
+
+impl RawSamItems<'_> {
+    fn next_inner(&mut self) -> Option<NgResult<SamItem>> {
         if !self.lookahead {
             return self.groups.next();
         }
@@ -728,6 +760,7 @@ pub struct RawSamBlocks {
     carry: Vec<u8>,
     capacity_hint: usize,
     done: bool,
+    path: std::sync::Arc<str>,
 }
 
 /// Open `path` (see [`open_sam`]) and cut it into blocks of `items_per_block` items, for grouping
@@ -743,6 +776,7 @@ pub fn raw_sam_blocks(path: &str, paired: bool, items_per_block: usize) -> NgRes
         carry: Vec::new(),
         capacity_hint: 0,
         done: false,
+        path: path.into(),
     })
 }
 
@@ -854,6 +888,7 @@ impl Iterator for RawSamBlocks {
             data,
             lookahead,
             error,
+            path: self.path.clone(),
         }))
     }
 }
@@ -1123,6 +1158,10 @@ mod tests {
                         };
                         for r in shapes_upto_err(b.items(paired)) {
                             let is_err = r.is_err();
+                            // Block items name the file in their errors; the stream does not.
+                            let prefix = format!("In SAM file '{path}': ");
+                            let r =
+                                r.map_err(|e| e.strip_prefix(&prefix).unwrap_or(&e).to_string());
                             got.push(r);
                             if is_err {
                                 break 'outer;
