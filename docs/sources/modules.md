@@ -240,8 +240,9 @@ Finally, if you wish to, you can add one or more citations:
     citation: "A paper which you want to be listed when users import your module"
 
 
-This will be printed out whenever users use your module and thus will help you
-get exposure.
+This will be printed out (in the header shown when the script starts, and in the
+HTML report) whenever users import your module and thus will help you get
+exposure.
 
 If you have more than one citation, you can use the ``citations`` key and
 provide a list:

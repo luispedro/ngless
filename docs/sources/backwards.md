@@ -24,6 +24,12 @@ declare `ngless "1.6"` to run.
   `select` wrote such lines back with an empty `QUAL` column followed by the
   qualities. SAM files produced by mappers always include optional fields and
   are not affected.
+- The run header lists the citations declared by external modules, and
+  `map()` cites only the mapper it uses (since NGLess 1.7). Before, external
+  module citations were ignored, even though the module documentation said
+  they were printed, and every `map()` cited BWA, even with
+  `mapper='minimap2'`. Only the header (and the HTML report) changes; results
+  are unaffected.
 - Malformed input is an error (since NGLess 1.7), so results are not silently
   computed from data NGLess cannot interpret. FASTQ records must start with an
   `@` header line and have a `+` separator line, and their quality characters

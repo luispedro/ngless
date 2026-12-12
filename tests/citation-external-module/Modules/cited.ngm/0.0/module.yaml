@@ -1,0 +1,6 @@
+version: '0.0.0'
+name: 'Cited test module'
+citations:
+    - "Unique-Citation-Marker-F15: a test paper for external module citations."
+    - "Coelho, L.P., Alves, R., Monteiro, P., Huerta-Cepas, J., Freitas, A.T., and Bork, P., NG-meta-profiler: fast processing of metagenomes using NGLess, a domain-specific language. in Microbiome 7:84 (2019). DOI: https://doi.org/10.1186/s40168-019-0684-8"
+functions: []

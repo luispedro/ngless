@@ -14,9 +14,9 @@
 //! external requests, so it works fully offline. The HTML/JS/CSS shell lives in
 //! `report/template.html` (embedded via `include_str!`) with a single `{{DATA}}` placeholder.
 //!
-//! Alongside `index.html` the directory also gets the raw `script.ngl` and two machine-readable
-//! TSV files (`fq.tsv`, `mappings.tsv`), matching the non-transposed `writeOutputTSV` output of
-//! the Haskell build.
+//! Alongside `index.html` the directory also gets the raw `script.ngl`, the run's citations as
+//! `citations.txt`, and two machine-readable TSV files (`fq.tsv`, `mappings.tsv`), matching the
+//! non-transposed `writeOutputTSV` output of the Haskell build.
 
 use std::path::Path;
 
@@ -40,6 +40,8 @@ struct ReportData<'a> {
     time: String,
     script: Vec<ScriptLine<'a>>,
     output: Vec<LogLine<'a>>,
+    /// The references to cite for this run (the same list as the run header).
+    citations: &'a [String],
     #[serde(rename = "fqStats")]
     fq_stats: Vec<FqOut<'a>>,
     #[serde(rename = "mapStats")]
@@ -118,6 +120,7 @@ pub(crate) fn write_report(
     script_name: &str,
     script_text: &str,
     output: &[OutputRecord],
+    citations: &[String],
     fq_stats: &[FqInfo],
     map_stats: &[MapInfo],
 ) -> NgResult<()> {
@@ -160,6 +163,7 @@ pub(crate) fn write_report(
                 message: &o.message,
             })
             .collect(),
+        citations,
         fq_stats: fq_stats
             .iter()
             .map(|f| FqOut {
@@ -212,6 +216,10 @@ pub(crate) fn write_report(
     write_file(&index, html.as_bytes())?;
     write_file(&report_dir.join("script.ngl"), script_text.as_bytes())?;
     write_file(
+        &report_dir.join("citations.txt"),
+        format_citations_txt(citations).as_bytes(),
+    )?;
+    write_file(
         &report_dir.join("fq.tsv"),
         format_fq_tsv(fq_stats).as_bytes(),
     )?;
@@ -220,6 +228,15 @@ pub(crate) fn write_report(
         format_map_tsv(map_stats).as_bytes(),
     )?;
     Ok(())
+}
+
+/// The run's citations as plain text, one per paragraph (blank-line separated).
+fn format_citations_txt(citations: &[String]) -> String {
+    citations
+        .iter()
+        .map(|c| format!("{}\n", c.trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Non-transposed TSV: a header row of the (alphabetically sorted) statistic keys, then one value
@@ -358,6 +375,7 @@ mod tests {
             "test.ngl",
             script,
             &[],
+            &["Some module paper".to_string()],
             &[fq("a.fq", 2)],
             &[map_info(2)],
         )
@@ -368,12 +386,17 @@ mod tests {
         assert!(html.contains("const REPORT_DATA = {"));
         // The literal closing tag must have been neutralised inside the data literal.
         assert!(html.contains("\\u003c/script>"));
+        assert!(html.contains("\"citations\":[\"Some module paper\"]"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("citations.txt")).unwrap(),
+            "Some module paper\n"
+        );
         assert!(dir.join("script.ngl").exists());
         assert!(dir.join("fq.tsv").exists());
         assert!(dir.join("mappings.tsv").exists());
         // A second call is a no-op (existence guard).
         std::fs::write(dir.join("index.html"), "SENTINEL").unwrap();
-        write_report(&dir, "test.ngl", script, &[], &[], &[]).unwrap();
+        write_report(&dir, "test.ngl", script, &[], &[], &[], &[]).unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join("index.html")).unwrap(),
             "SENTINEL"

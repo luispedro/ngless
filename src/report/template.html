@@ -154,6 +154,8 @@ main { max-width: 1080px; margin: 0 auto; padding: 22px 20px 80px; }
 .log .lno { color: var(--muted); font-size: 12px; }
 .log .ts { color: var(--muted); font-size: 12px; }
 .log .msg { white-space: pre-wrap; word-break: break-word; }
+.citations { margin: 8px 0 0; padding-left: 1.4em; }
+.citations li { margin: 6px 0; white-space: pre-line; word-break: break-word; }
 .lvl-trace { color: var(--c-trace); } .lvl-debug { color: var(--c-debug); }
 .lvl-info { color: var(--c-info); } .lvl-result { color: var(--c-result); }
 .lvl-warning { color: var(--c-warning); } .lvl-error { color: var(--c-error); }
@@ -386,6 +388,18 @@ const REPORT_DATA = {{DATA}};
   renderLog();
   logPanel.append(logBody);
   overview.append(logPanel);
+
+  const cites = D.citations || [];
+  if (cites.length) {
+    const citePanel = el("div", { class: "panel" }, el("h2", { text: "Citations" }));
+    const citeBody = el("div", { class: "body" });
+    citeBody.append(el("p", { text: "When publishing results from this script, please cite the following references:" }));
+    const citeList = el("ul", { class: "citations" });
+    for (const c of cites) citeList.append(el("li", { text: c.trim() }));
+    citeBody.append(citeList);
+    citePanel.append(citeBody);
+    overview.append(citePanel);
+  }
 
   // ---- QC tab ----
   const qcTab = document.getElementById("tab-qc");

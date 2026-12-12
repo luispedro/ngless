@@ -992,8 +992,14 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
 
     // The run header is suppressed by `--no-header`/the config `print-header` key, or when the
     // script writes to STDOUT (mirrors `nConfPrintHeader` and `setQuiet` on `uses_STDOUT`).
+    // Citations come from the script's imports, the loaded external modules and the tools its
+    // calls select; they are printed in the header and also recorded in the run report.
+    let module_citations: Vec<String> = external_modules
+        .iter()
+        .flat_map(|m| m.citations.iter().cloned())
+        .collect();
+    let citations = crate::citations::collect_citations(&typed, &module_citations);
     if config.print_header && !crate::validation::uses_stdout(&typed) {
-        let citations = crate::citations::collect_citations(&typed);
         crate::citations::print_header(&citations);
     }
 
@@ -1130,6 +1136,7 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
             &fname,
             &text,
             &output::recorded_output(),
+            &citations,
             &report_data.fq_stats,
             &report_data.map_stats,
         ) {

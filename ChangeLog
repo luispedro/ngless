@@ -1,4 +1,9 @@
 Unreleased
+	* Citations declared by external modules (`citation:`/`citations:` in
+	`module.yaml`) are now printed in the run header, as documented; they were
+	ignored. `map()` cites only the mapper it uses (with `mapper='minimap2'`,
+	the BWA paper is no longer cited). The citations are also recorded in the
+	HTML report (a "Citations" panel and a `citations.txt` file).
 	* `count()` with a `functional_map` normalizes by gene length per gene, as
 	MOCAT does: a feature's `{normed}` value is the sum over its genes of
 	count/length (each read counts 1/length of its gene towards the gene's

@@ -47,6 +47,13 @@ and ``normalization={fpkm}``, which did not normalize by length at all with a
 feature, including those with no reads, and ``multiple={dist1}``, which now
 distributes multi-mappers by length-normalized counts. See :doc:`backwards`.
 
+**Citations:** the citations declared by external modules (with ``citation:``
+or ``citations:`` in their ``module.yaml``) are now listed in the header that
+NGLess prints when a script starts. Previously, they were ignored. ``map`` now
+cites only the mapper it uses: with ``mapper='minimap2'``, the BWA paper is no
+longer listed. The citations are also recorded in the HTML report, both in the
+page and as a ``citations.txt`` file. See :doc:`backwards`.
+
 **Input validation:** malformed FASTQ and SAM input is now reported as an error
 (naming the offending record) instead of being accepted or crashing NGLess.
 
