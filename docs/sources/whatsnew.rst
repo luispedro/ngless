@@ -37,6 +37,16 @@ stream it instead.
   (previously, one system call per line). On 2 million read pairs with ``-j8``,
   bwa went from 93 to 86 seconds and minimap2 from 38 to 33 seconds.
 
+**Functional profiles:** ``count`` with a ``functional_map`` (such as the KEGG
+or eggNOG features of a gene catalog) now normalizes by gene length per gene,
+as MOCAT does: a feature's ``{normed}`` value is the sum, over its genes, of
+each gene's count divided by its length. This fixes ``normalization={scaled}``
+and ``normalization={fpkm}``, which did not normalize by length at all with a
+``functional_map`` (``{scaled}`` gave the raw counts). It also changes
+``{normed}``, which divided by the summed length of all the genes of a
+feature, including those with no reads, and ``multiple={dist1}``, which now
+distributes multi-mappers by length-normalized counts. See :doc:`backwards`.
+
 **Input validation:** malformed FASTQ and SAM input is now reported as an error
 (naming the offending record) instead of being accepted or crashing NGLess.
 

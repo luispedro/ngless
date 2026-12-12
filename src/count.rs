@@ -79,8 +79,21 @@ struct GffInterval {
     feature: usize,
 }
 
+/// One gene of a functional map: its feature indices (into `names`) and its length, from the
+/// `@SQ` header (0 until [`load_annotators`] fills it in, which it does only when the length is
+/// needed; see [`needs_gene_lengths`]).
+struct GeneFeats {
+    feats: Vec<usize>,
+    len: f64,
+}
+
 /// An annotation strategy. Each holds enough to map a read to feature indices and to enumerate
 /// its features (with sizes) for normalization and output.
+///
+/// Sequence-name and GFF features are normalized by their own size, at the end. Functional-map
+/// features are normalized per gene, as MOCAT does: each read counts `1 / gene_length` towards
+/// the features of the gene it maps to, so a feature's normalized count is the sum over its genes
+/// of `count / length` (see [`Assignment::inv_lens`]).
 enum Annotator {
     SeqName {
         names: Vec<String>,
@@ -89,9 +102,8 @@ enum Annotator {
     },
     GeneMap {
         tag: String,
-        gene2feats: HashMap<String, Vec<usize>>,
+        gene2feats: HashMap<String, GeneFeats>,
         names: Vec<String>,
-        sizes: Vec<f64>,
     },
     Gff {
         intervals: HashMap<String, Vec<GffInterval>>,
@@ -110,16 +122,18 @@ impl Annotator {
         }
     }
 
-    /// Feature size for a count slot (`annSizeAt`): index 0 is always 0.
-    fn ann_size_at(&self, ix: usize) -> f64 {
-        if ix == 0 {
-            return 0.0;
-        }
-        match self {
-            Annotator::SeqName { sizes, .. } => sizes[ix - 1],
-            Annotator::GeneMap { sizes, .. } => sizes[ix - 1],
-            Annotator::Gff { sizes, .. } => sizes[ix - 1],
-        }
+    /// Feature sizes for all count slots (`annSizeAt`); index 0 is always 0. `None` for a
+    /// functional map, which is normalized per gene instead.
+    fn feature_sizes(&self) -> Option<Vec<f64>> {
+        let sizes = match self {
+            Annotator::SeqName { sizes, .. } => sizes,
+            Annotator::Gff { sizes, .. } => sizes,
+            Annotator::GeneMap { .. } => return None,
+        };
+        let mut out = Vec::with_capacity(sizes.len() + 1);
+        out.push(0.0);
+        out.extend_from_slice(sizes);
+        Some(out)
     }
 
     /// The (name, index) pairs in output order (`annEnumerate`), starting with the `-1` bucket.
@@ -154,9 +168,12 @@ impl Annotator {
     /// Annotate one read group (`annotateReadGroup`): map each read to feature indices, dedup,
     /// then shift every index by 1 (reserving 0 for the unassigned bucket); an empty result
     /// becomes `[0]`.
-    fn annotate_read_group(&self, opts: &CountOpts, samlines: &[SamLine]) -> NgResult<Vec<usize>> {
+    fn annotate_read_group(&self, opts: &CountOpts, samlines: &[SamLine]) -> NgResult<Assignment> {
         let mut raw: Vec<usize> = Vec::new();
         match self {
+            Annotator::GeneMap { gene2feats, .. } if needs_gene_lengths(opts) => {
+                return annotate_per_gene(gene2feats, samlines);
+            }
             Annotator::SeqName { lookup, .. } => {
                 for sr in samlines {
                     if sr.is_aligned() {
@@ -174,8 +191,8 @@ impl Annotator {
             }
             Annotator::GeneMap { gene2feats, .. } => {
                 for sr in samlines {
-                    if let Some(ixs) = gene2feats.get(&sr.rname) {
-                        raw.extend(ixs.iter().copied());
+                    if let Some(g) = gene2feats.get(&sr.rname) {
+                        raw.extend(g.feats.iter().copied());
                     }
                 }
             }
@@ -188,12 +205,80 @@ impl Annotator {
         // listNub: dedup (the count only depends on the set).
         raw.sort_unstable();
         raw.dedup();
-        if raw.is_empty() {
-            Ok(vec![0])
+        let idxs = if raw.is_empty() {
+            vec![0]
         } else {
-            Ok(raw.iter().map(|&i| i + 1).collect())
+            raw.iter().map(|&i| i + 1).collect()
+        };
+        Ok(Assignment {
+            idxs,
+            inv_lens: Vec::new(),
+        })
+    }
+}
+
+/// The count slots one read group is assigned to by one annotator.
+#[derive(Debug, PartialEq)]
+struct Assignment {
+    /// Sorted, distinct count-slot indices (`[0]`, the `-1` bucket, if none).
+    idxs: Vec<usize>,
+    /// Functional maps, when normalizing (see [`needs_gene_lengths`]): for each of `idxs`, the
+    /// factor that turns the read's count for it into its length-normalized count, i.e.,
+    /// `1 / length` of the gene through which the read reached it. When the read group reaches a
+    /// feature through several genes (a multi-mapper hitting genes with the same function), its
+    /// count is split equally among them, so the factor is the mean of their `1 / length`. The
+    /// `-1` bucket is not normalized (factor 1). Empty otherwise.
+    inv_lens: Vec<f64>,
+}
+
+/// Whether functional-map counting needs the gene lengths: for every normalization but `raw`, and
+/// for `dist1`, which distributes multi-mappers by length-normalized abundance.
+fn needs_gene_lengths(opts: &CountOpts) -> bool {
+    opts.norm_mode != NMode::Raw || opts.mm_method == MMMethod::Dist1
+}
+
+/// [`Annotator::annotate_read_group`] for a functional map, with the per-gene normalization
+/// factors ([`Assignment::inv_lens`]).
+fn annotate_per_gene(
+    gene2feats: &HashMap<String, GeneFeats>,
+    samlines: &[SamLine],
+) -> NgResult<Assignment> {
+    // (feature slot, gene, 1 / gene length), deduplicated by (feature, gene): both mates of a
+    // pair hitting the same gene count once.
+    let mut hits: Vec<(usize, &str, f64)> = Vec::new();
+    for sr in samlines {
+        if let Some(g) = gene2feats.get(&sr.rname) {
+            if g.feats.is_empty() {
+                continue;
+            }
+            if g.len <= 0.0 {
+                return Err(data_error(format!(
+                    "Cannot normalize the counts by gene length: reference '{}' has no length \
+                     in the SAM header (an @SQ line with LN:).",
+                    sr.rname
+                )));
+            }
+            for &ix in &g.feats {
+                hits.push((ix + 1, sr.rname.as_str(), 1.0 / g.len));
+            }
         }
     }
+    if hits.is_empty() {
+        return Ok(Assignment {
+            idxs: vec![0],
+            inv_lens: vec![1.0],
+        });
+    }
+    hits.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    hits.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+    let mut idxs = Vec::new();
+    let mut inv_lens = Vec::new();
+    for group in hits.chunk_by(|a, b| a.0 == b.0) {
+        idxs.push(group[0].0);
+        let sum: f64 = group.iter().map(|h| h.2).sum();
+        inv_lens.push(sum / group.len() as f64);
+    }
+    Ok(Assignment { idxs, inv_lens })
 }
 
 /// `matchStrand`: an unstranded query matches anything, otherwise strands must be equal.
@@ -336,7 +421,16 @@ where
     let annotators = load_annotators(opts, sq_header)?;
 
     let mut counts: Vec<Vec<f64>> = annotators.iter().map(|a| vec![0.0; a.ann_size()]).collect();
-    let mut to_distribute: Vec<Vec<Vec<usize>>> =
+    // Length-normalized counts, accumulated read by read for the annotators normalized per gene
+    // (functional maps); empty for the others.
+    let mut normed: Vec<Vec<f64>> = annotators
+        .iter()
+        .map(|a| match a {
+            Annotator::GeneMap { .. } if needs_gene_lengths(opts) => vec![0.0; a.ann_size()],
+            _ => Vec::new(),
+        })
+        .collect();
+    let mut to_distribute: Vec<Vec<Assignment>> =
         (0..annotators.len()).map(|_| Vec::new()).collect();
 
     // Decode and annotate blocks of read groups in parallel, then fold the per-group results into
@@ -346,7 +440,7 @@ where
     // single-threaded path. This mirrors Haskell's `asyncMapEitherC mapthreads` feeding an ordered
     // count fold.
     let n_threads = crate::parallel::n_threads();
-    let annotate_block = |block: NgResult<B>| -> NgResult<Vec<Vec<Vec<usize>>>> {
+    let annotate_block = |block: NgResult<B>| -> NgResult<Vec<Vec<Assignment>>> {
         let groups = decode(block?)?;
         let mut out = Vec::with_capacity(groups.len());
         for g in &groups {
@@ -360,26 +454,25 @@ where
     };
     crate::parallel::par_for_each_ordered(blocks, n_threads, annotate_block, |block| {
         for per_ann in block? {
-            for (ai, idxs) in per_ann.into_iter().enumerate() {
-                let c = &mut counts[ai];
-                if idxs.len() == 1 {
-                    c[idxs[0]] += 1.0;
+            for (ai, a) in per_ann.into_iter().enumerate() {
+                let weight = if a.idxs.len() == 1 {
+                    1.0
                 } else {
                     match opts.mm_method {
-                        MMMethod::UniqueOnly => {}
-                        MMMethod::CountAll => {
-                            for &i in &idxs {
-                                c[i] += 1.0;
-                            }
+                        MMMethod::UniqueOnly => continue,
+                        MMMethod::CountAll => 1.0,
+                        MMMethod::OneOverN => 1.0 / a.idxs.len() as f64,
+                        MMMethod::Dist1 => {
+                            to_distribute[ai].push(a);
+                            continue;
                         }
-                        MMMethod::OneOverN => {
-                            let f = 1.0 / idxs.len() as f64;
-                            for &i in &idxs {
-                                c[i] += f;
-                            }
-                        }
-                        MMMethod::Dist1 => to_distribute[ai].push(idxs),
                     }
+                };
+                for &i in &a.idxs {
+                    counts[ai][i] += weight;
+                }
+                for (&i, &inv_len) in a.idxs.iter().zip(&a.inv_lens) {
+                    normed[ai][i] += weight * inv_len;
                 }
             }
         }
@@ -389,12 +482,30 @@ where
     let mut results: Vec<Vec<f64>> = Vec::with_capacity(annotators.len());
     for (ai, ann) in annotators.iter().enumerate() {
         let mut c = std::mem::take(&mut counts[ai]);
-        let sizes: Vec<f64> = (0..ann.ann_size()).map(|i| ann.ann_size_at(i)).collect();
-        if opts.mm_method == MMMethod::Dist1 {
-            redistribute(&mut c, &sizes, &to_distribute[ai]);
+        let groups = &to_distribute[ai];
+        match ann.feature_sizes() {
+            Some(sizes) => {
+                if opts.mm_method == MMMethod::Dist1 {
+                    redistribute(&mut c, &sizes, groups);
+                }
+                normalize_counts(opts.norm_mode, &mut c, &sizes);
+                results.push(c);
+            }
+            None if normed[ai].is_empty() => results.push(c),
+            None => {
+                let mut n = std::mem::take(&mut normed[ai]);
+                if opts.mm_method == MMMethod::Dist1 {
+                    redistribute_per_gene(&mut c, &mut n, groups);
+                }
+                if opts.norm_mode == NMode::Raw {
+                    results.push(c);
+                } else {
+                    let initial: f64 = c[1..].iter().sum();
+                    scale_normed(opts.norm_mode, &mut n, initial);
+                    results.push(n);
+                }
+            }
         }
-        normalize_counts(opts.norm_mode, &mut c, &sizes);
-        results.push(c);
     }
 
     let mut out = String::new();
@@ -418,49 +529,68 @@ where
 
 /// Distribute `dist1` multi-mappers (`redistribute MMDist1`): weight each read's features by the
 /// size-normalized counts accumulated so far (or 1/N when all are zero).
-fn redistribute(counts: &mut [f64], sizes: &[f64], groups: &[Vec<usize>]) {
+fn redistribute(counts: &mut [f64], sizes: &[f64], groups: &[Assignment]) {
     let mut frac = counts.to_vec();
     normalize_counts(NMode::Normed, &mut frac, sizes);
-    for vs in groups {
-        let cs: Vec<f64> = vs.iter().map(|&i| frac[i]).collect();
-        let cs_sum: f64 = cs.iter().sum();
-        let n = vs.len() as f64;
-        for (&v, &c) in vs.iter().zip(&cs) {
-            let adj = if cs_sum > 0.0 { c / cs_sum } else { 1.0 / n };
+    for a in groups {
+        for (&v, adj) in a.idxs.iter().zip(dist1_shares(&frac, &a.idxs)) {
             counts[v] += adj;
         }
     }
 }
 
-/// Normalize counts in place (`normalizeCounts`). `scaled`/`fpkm` compute their scale factor over
-/// the totals excluding index 0 (the `-1` bucket), which is itself never rescaled.
+/// [`redistribute`] for an annotator normalized per gene: the weights are the length-normalized
+/// counts so far (`normed`, as MOCAT's `mm.dist.among.unique` does), and each read's share is
+/// added to both the raw and the normalized counts.
+fn redistribute_per_gene(counts: &mut [f64], normed: &mut [f64], groups: &[Assignment]) {
+    let frac = normed.to_vec();
+    for a in groups {
+        let shares = dist1_shares(&frac, &a.idxs);
+        for ((&v, &inv_len), adj) in a.idxs.iter().zip(&a.inv_lens).zip(shares) {
+            counts[v] += adj;
+            normed[v] += adj * inv_len;
+        }
+    }
+}
+
+/// How `dist1` splits one read among the slots `idxs`: in proportion to `frac`, or equally when
+/// they are all zero.
+fn dist1_shares(frac: &[f64], idxs: &[usize]) -> Vec<f64> {
+    let cs: Vec<f64> = idxs.iter().map(|&i| frac[i]).collect();
+    let cs_sum: f64 = cs.iter().sum();
+    let n = idxs.len() as f64;
+    cs.iter()
+        .map(|&c| if cs_sum > 0.0 { c / cs_sum } else { 1.0 / n })
+        .collect()
+}
+
+/// Normalize counts in place by feature size (`normalizeCounts`). `scaled`/`fpkm` compute their
+/// scale factor over the totals excluding index 0 (the `-1` bucket), which is itself never
+/// rescaled.
 fn normalize_counts(mode: NMode, counts: &mut [f64], sizes: &[f64]) {
-    match mode {
-        NMode::Raw => {}
-        NMode::Normed => {
-            for i in 0..counts.len() {
-                if sizes[i] > 0.0 {
-                    counts[i] /= sizes[i];
-                }
-            }
+    if mode == NMode::Raw {
+        return;
+    }
+    let initial: f64 = counts[1..].iter().sum();
+    for i in 0..counts.len() {
+        if sizes[i] > 0.0 {
+            counts[i] /= sizes[i];
         }
-        NMode::Scaled | NMode::Fpkm => {
-            let initial: f64 = counts[1..].iter().sum();
-            for i in 0..counts.len() {
-                if sizes[i] > 0.0 {
-                    counts[i] /= sizes[i];
-                }
-            }
-            let afternorm: f64 = counts[1..].iter().sum();
-            let factor = if mode == NMode::Scaled {
-                initial / afternorm
-            } else {
-                1.0e9 / initial
-            };
-            for v in counts[1..].iter_mut() {
-                *v *= factor;
-            }
-        }
+    }
+    scale_normed(mode, counts, initial);
+}
+
+/// Turn length-normalized counts into `scaled` (rescaled so that they sum to the raw total,
+/// `initial`) or `fpkm` (fragments per kbp per million fragments) counts; `normed` (and `raw`)
+/// are left as they are. Index 0 (the `-1` bucket) is neither summed nor rescaled.
+fn scale_normed(mode: NMode, normed: &mut [f64], initial: f64) {
+    let factor = match mode {
+        NMode::Raw | NMode::Normed => return,
+        NMode::Scaled => initial / normed[1..].iter().sum::<f64>(),
+        NMode::Fpkm => 1.0e9 / initial,
+    };
+    for v in normed[1..].iter_mut() {
+        *v *= factor;
     }
 }
 
@@ -478,17 +608,13 @@ fn load_annotators(opts: &CountOpts, sq_header: &[(String, i64)]) -> NgResult<Ve
         AnnotationMode::Gff(path) => load_gff(path, opts),
         AnnotationMode::FunctionalMap(path) => {
             let mut anns = load_functional_map(path, &opts.features)?;
-            if opts.norm_mode == NMode::Normed {
+            // The gene lengths, for the per-gene normalization (see `Annotator`).
+            if needs_gene_lengths(opts) {
                 for ann in anns.iter_mut() {
-                    if let Annotator::GeneMap {
-                        gene2feats, sizes, ..
-                    } = ann
-                    {
+                    if let Annotator::GeneMap { gene2feats, .. } = ann {
                         for (gene, len) in sq_header {
-                            if let Some(ixs) = gene2feats.get(gene) {
-                                for &ix in ixs {
-                                    sizes[ix] += *len as f64;
-                                }
+                            if let Some(g) = gene2feats.get_mut(gene) {
+                                g.len = *len as f64;
                             }
                         }
                     }
@@ -717,17 +843,18 @@ impl GeneMapBuilder {
         for (pos, name) in names.iter().enumerate() {
             ix2ix[self.name2id[name]] = pos;
         }
-        let gene2feats: HashMap<String, Vec<usize>> = self
+        let gene2feats: HashMap<String, GeneFeats> = self
             .gene2feats
             .into_iter()
-            .map(|(g, ids)| (g, ids.into_iter().map(|i| ix2ix[i]).collect()))
+            .map(|(g, ids)| {
+                let feats = ids.into_iter().map(|i| ix2ix[i]).collect();
+                (g, GeneFeats { feats, len: 0.0 })
+            })
             .collect();
-        let sizes = vec![0.0; names.len()];
         Annotator::GeneMap {
             tag: self.tag,
             gene2feats,
             names,
-            sizes,
         }
     }
 }
@@ -938,10 +1065,10 @@ mod tests {
         // A read overlapping [10,101) is assigned to g1 (index 0 -> +1 = 1).
         let opts = base_opts(AnnotationMode::Gff(String::new()));
         let read = vec![sl("chr1", 20, 0, 10)];
-        assert_eq!(ann.annotate_read_group(&opts, &read).unwrap(), vec![1]);
+        assert_eq!(ann.annotate_read_group(&opts, &read).unwrap().idxs, vec![1]);
         // A read on a different reference is unassigned -> [0].
         let off = vec![sl("chr2", 20, 0, 10)];
-        assert_eq!(ann.annotate_read_group(&opts, &off).unwrap(), vec![0]);
+        assert_eq!(ann.annotate_read_group(&opts, &off).unwrap().idxs, vec![0]);
     }
 
     // Two overlapping `+`-strand genes on reference X (mirrors `gff1` in Tests/Count.hs).
@@ -965,10 +1092,16 @@ mod tests {
         opts.strand_mode = StrandMode::Sense;
         // Sorted headers are [Gene100, Gene300]; a 35bp read at pos 200 overlaps only Gene100.
         let pos_read = vec![sl("X", 200, 0, 35)];
-        assert_eq!(ann.annotate_read_group(&opts, &pos_read).unwrap(), vec![1]);
+        assert_eq!(
+            ann.annotate_read_group(&opts, &pos_read).unwrap().idxs,
+            vec![1]
+        );
         // The same span on the reverse strand (flag 0x10) does not match the `+` gene.
         let neg_read = vec![sl("X", 200, 16, 35)];
-        assert_eq!(ann.annotate_read_group(&opts, &neg_read).unwrap(), vec![0]);
+        assert_eq!(
+            ann.annotate_read_group(&opts, &neg_read).unwrap().idxs,
+            vec![0]
+        );
     }
 
     // Mirrors `case_gff_feature_mismatch`: requesting a feature type absent from the GFF yields no
@@ -978,7 +1111,7 @@ mod tests {
         let ann = gff1_annotator("CDS");
         let opts = base_opts(AnnotationMode::Gff(String::new()));
         let read = vec![sl("X", 200, 0, 35)];
-        assert_eq!(ann.annotate_read_group(&opts, &read).unwrap(), vec![0]);
+        assert_eq!(ann.annotate_read_group(&opts, &read).unwrap().idxs, vec![0]);
     }
 
     // Mirrors `case_gff_feature_ambiguous*`: a read overlapping both genes is annotated to both
@@ -989,7 +1122,10 @@ mod tests {
         let opts = base_opts(AnnotationMode::Gff(String::new()));
         // A 35bp read at pos 280 (span 280..315) overlaps both Gene100 (..401) and Gene300 (300..).
         let read = vec![sl("X", 280, 0, 35)];
-        assert_eq!(ann.annotate_read_group(&opts, &read).unwrap(), vec![1, 2]);
+        assert_eq!(
+            ann.annotate_read_group(&opts, &read).unwrap().idxs,
+            vec![1, 2]
+        );
     }
 
     #[test]
@@ -1007,6 +1143,211 @@ mod tests {
         };
         assert_eq!(names, vec!["A".to_string(), "B".to_string()]);
         let _ = opts; // builder path exercised; full file path covered by functional tests
+    }
+
+    /// Count `groups` against a functional map (`map_text`, written to a temporary directory
+    /// named after `test_name`) with feature `ko`.
+    fn count_functional(
+        test_name: &str,
+        map_text: &str,
+        header: &[(String, i64)],
+        groups: &[Vec<SamLine>],
+        norm_mode: NMode,
+        mm_method: MMMethod,
+    ) -> NgResult<String> {
+        let dir = std::env::temp_dir().join(format!(
+            "ngless-count-test-{}-{test_name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("genes.map");
+        std::fs::write(&path, map_text).unwrap();
+        let mut opts = base_opts(AnnotationMode::FunctionalMap(
+            path.to_string_lossy().into_owned(),
+        ));
+        opts.features = vec!["ko".into()];
+        opts.norm_mode = norm_mode;
+        opts.mm_method = mm_method;
+        let tsv = perform_count(groups.iter().cloned().map(Ok), header, "s", &opts);
+        std::fs::remove_dir_all(&dir).unwrap();
+        tsv
+    }
+
+    /// Check a counts TSV against `expected` (name, value) rows, to within rounding.
+    fn assert_counts(tsv: &str, expected: &[(&str, f64)]) {
+        let rows: Vec<(&str, f64)> = tsv
+            .lines()
+            .skip(1)
+            .map(|l| {
+                let (name, v) = l.split_once('\t').unwrap();
+                (name, v.parse().unwrap())
+            })
+            .collect();
+        assert_eq!(rows.len(), expected.len(), "{tsv}");
+        for ((name, v), (ename, ev)) in rows.iter().zip(expected) {
+            assert_eq!(name, ename, "{tsv}");
+            assert!(
+                (v - ev).abs() <= 1e-12 * ev.abs(),
+                "{name}: {v} != {ev}\n{tsv}"
+            );
+        }
+    }
+
+    fn header_lens(lens: &[(&str, i64)]) -> Vec<(String, i64)> {
+        lens.iter().map(|(n, l)| (n.to_string(), *l)).collect()
+    }
+
+    /// An `@SQ` header, read groups and a functional map.
+    type MapCase = (Vec<(String, i64)>, Vec<Vec<SamLine>>, &'static str);
+
+    /// F1 = g1 + g2 (100 + 300 bp), F2 = g3 (100 bp), one read on each gene.
+    fn two_feature_case() -> MapCase {
+        let header = header_lens(&[("g1", 100), ("g2", 300), ("g3", 100)]);
+        let groups = vec![
+            vec![sl("g1", 1, 0, 10)],
+            vec![sl("g2", 1, 0, 10)],
+            vec![sl("g3", 1, 0, 10)],
+        ];
+        (header, groups, "#gene\tko\ng1\tF1\ng2\tF1\ng3\tF2\n")
+    }
+
+    // Functional-map `fpkm` divides by the gene length: one fragment on a 1,000 bp gene is 1e6
+    // FPKM (up to 1.6.2, it came out as 1e9, unnormalized).
+    #[test]
+    fn functional_map_fpkm_divides_by_gene_length() {
+        let header = header_lens(&[("g1", 1000)]);
+        let groups = vec![vec![sl("g1", 1, 0, 10)]];
+        let map = "#gene\tko\ng1\tF1\n";
+        let tsv = count_functional(
+            "fpkm",
+            map,
+            &header,
+            &groups,
+            NMode::Fpkm,
+            MMMethod::CountAll,
+        );
+        assert_eq!(tsv.unwrap(), "\ts\n-1\t0\nF1\t1000000\n");
+    }
+
+    // Functional maps are normalized per gene, as MOCAT does: F1 = 1/100 + 1/300 (not the
+    // summed-length 2/400), F2 = 1/100.
+    #[test]
+    fn functional_map_normed_is_per_gene() {
+        let (header, groups, map) = two_feature_case();
+        let tsv = count_functional(
+            "normed",
+            map,
+            &header,
+            &groups,
+            NMode::Normed,
+            MMMethod::CountAll,
+        );
+        assert_counts(
+            &tsv.unwrap(),
+            &[("-1", 0.0), ("F1", 4.0 / 300.0), ("F2", 0.01)],
+        );
+    }
+
+    // `scaled` rescales the per-gene normed counts to the raw total (3): F1:F2 = 4:3.
+    #[test]
+    fn functional_map_scaled_is_per_gene() {
+        let (header, groups, map) = two_feature_case();
+        let tsv = count_functional(
+            "scaled",
+            map,
+            &header,
+            &groups,
+            NMode::Scaled,
+            MMMethod::CountAll,
+        );
+        assert_counts(
+            &tsv.unwrap(),
+            &[("-1", 0.0), ("F1", 12.0 / 7.0), ("F2", 9.0 / 7.0)],
+        );
+    }
+
+    // Both mates on one gene count once; a fragment reaching a feature through two genes splits
+    // its count between them (1/2 * 1/100 + 1/2 * 1/300); the `-1` bucket is not normalized.
+    #[test]
+    fn functional_map_normed_pairs_and_multimappers() {
+        let header = header_lens(&[("g1", 100), ("g2", 300)]);
+        let groups = vec![
+            vec![sl("g1", 1, 0x41, 10), sl("g1", 50, 0x81, 10)],
+            vec![sl("g1", 1, 0, 10), sl("g2", 1, 0x100, 10)],
+            vec![sl("*", 0, 4, 10)],
+        ];
+        let map = "#gene\tko\ng1\tF1\ng2\tF1\n";
+        let tsv = count_functional(
+            "pairs",
+            map,
+            &header,
+            &groups,
+            NMode::Normed,
+            MMMethod::CountAll,
+        );
+        assert_counts(&tsv.unwrap(), &[("-1", 1.0), ("F1", 0.01 + 1.0 / 150.0)]);
+    }
+
+    // `dist1` weights by the per-gene normalized counts of the unique reads: F1 = 1/100,
+    // F2 = 2/400, so the ambiguous read (on g3, annotated with both) goes 2/3 to F1.
+    #[test]
+    fn functional_map_dist1_weights_by_normed_counts() {
+        let header = header_lens(&[("g1", 100), ("g2", 400), ("g3", 200)]);
+        let groups = vec![
+            vec![sl("g1", 1, 0, 10)],
+            vec![sl("g2", 1, 0, 10)],
+            vec![sl("g2", 9, 0, 10)],
+            vec![sl("g3", 1, 0, 10)],
+        ];
+        let map = "#gene\tko\ng1\tF1\ng2\tF2\ng3\tF1,F2\n";
+        let raw = count_functional(
+            "dist1-raw",
+            map,
+            &header,
+            &groups,
+            NMode::Raw,
+            MMMethod::Dist1,
+        );
+        assert_counts(
+            &raw.unwrap(),
+            &[("-1", 0.0), ("F1", 5.0 / 3.0), ("F2", 7.0 / 3.0)],
+        );
+        let normed = count_functional(
+            "dist1-normed",
+            map,
+            &header,
+            &groups,
+            NMode::Normed,
+            MMMethod::Dist1,
+        );
+        let f1 = 0.01 + 2.0 / 3.0 / 200.0;
+        let f2 = 0.005 + 1.0 / 3.0 / 200.0;
+        assert_counts(&normed.unwrap(), &[("-1", 0.0), ("F1", f1), ("F2", f2)]);
+    }
+
+    // Without gene lengths (no `@SQ` lines), normalizing is an error rather than silently raw.
+    #[test]
+    fn functional_map_normalizing_needs_gene_lengths() {
+        let groups = vec![vec![sl("g1", 1, 0, 10)]];
+        let map = "#gene\tko\ng1\tF1\n";
+        let err = count_functional(
+            "nolen",
+            map,
+            &[],
+            &groups,
+            NMode::Scaled,
+            MMMethod::CountAll,
+        );
+        assert!(err.unwrap_err().to_string().contains("no length"));
+        let raw = count_functional(
+            "nolen-raw",
+            map,
+            &[],
+            &groups,
+            NMode::Raw,
+            MMMethod::CountAll,
+        );
+        assert_eq!(raw.unwrap(), "\ts\n-1\t0\nF1\t1\n");
     }
 
     fn header_of(text: &str) -> Option<String> {

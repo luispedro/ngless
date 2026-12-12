@@ -33,6 +33,25 @@ declare `ngless "1.6"` to run.
   `filter(min_identity_pc=...)` fails on an aligned read without an `NM` tag:
   before, its identity was taken to be 0, so it was silently dropped (or kept,
   with `reverse=True`). Mappers (bwa, minimap2) always output the `NM` tag.
+- `count()` with a `functional_map` normalizes by gene length per gene, as
+  MOCAT does (since NGLess 1.7): a feature's `{normed}` value is the sum, over
+  the genes annotated with it, of each gene's count divided by its length.
+  Before:
+  - `normalization={scaled}` and `normalization={fpkm}` did not divide by
+    length at all, so `{scaled}` returned the raw counts and `{fpkm}` was not
+    length-normalized, contrary to their documentation.
+  - `normalization={normed}` divided the feature's total count by the summed
+    length of *all* the genes annotated with it, including genes with no reads.
+    This made the value of a function depend on how many genes the catalog
+    has for it, and could reverse the order of two functions' abundances.
+  - `multiple={dist1}` distributed multi-mappers in proportion to the raw
+    counts of the uniquely assigned inserts, instead of the length-normalized
+    counts (which it uses with a GFF file or `features=['seqname']`).
+
+  Normalizing now fails if a gene with reads has no length (no `@SQ` line) in
+  the SAM header, instead of silently not normalizing. `normalization={raw}`
+  without `dist1` is unchanged, as are counts with a GFF file or
+  `features=['seqname']`.
 - The deprecated `strand` argument to `count()` was removed (use `sense`).
 - `import "motus"` and `import "soap"` are rejected (use the [external mOTUs
   module](motus3.md) with `local import`).

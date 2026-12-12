@@ -296,6 +296,9 @@ legitimately carries several annotations.
 - `{scaled}` — `{normed}` rescaled so the total matches `{raw}` (within rounding)
 - `{fpkm}` — fragments per 1000 bp per million fragments
 
+With a `functional_map`, size normalization is per gene (as in MOCAT): a feature's `{normed}` value is
+the sum over its genes of count / gene length (lengths from the SAM `@SQ` header).
+
 #### GFF or TSV?
 
 Use `functional_map` (TSV) if you can; use `gff_file` only if you must. A TSV annotates each whole

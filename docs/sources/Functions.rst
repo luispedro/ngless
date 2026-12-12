@@ -644,7 +644,7 @@ reference) is defined by the ``multiple`` argument:
 - ``{unique_only}``: only use uniquely mapped inserts
 - ``{all1}``: count all hits separately. An insert mapping to 4 locations adds 1 to each location
 - ``{1overN}``: fractionally distribute multiple mappers. An insert mapping to 4 locations adds 0.25 to each location
-- ``{dist1}``: distribute multiple reads based on uniquely mapped reads. An insert mapping to 4 locations adds to these in proportion to how uniquely mapped inserts are distributed among these 4 locations.
+- ``{dist1}``: distribute multiple reads based on uniquely mapped reads. An insert mapping to 4 locations adds to these in proportion to how uniquely mapped inserts are distributed among these 4 locations (after normalizing by size, as for ``normalization={normed}``, whatever the ``normalization``).
 
 The argument ``sense`` should be used when the data are strand-specific and
 determines which strands should be considered:
@@ -674,6 +674,16 @@ argument to True.
   total number of counts is identical to the ``{raw}`` (within rounding error)
 - ``{fpkm}`` is *fragments per 1000 bp per million fragments*, so it is normalized
   by both the size of the feature and the number of fragments.
+
+With a ``functional_map``, the normalization is done per gene (as in MOCAT):
+each insert counts ``1/length`` of the gene (reference sequence) it maps to
+towards that gene's features, so that the ``{normed}`` value of a feature is the
+sum, over its genes, of the gene's count divided by the gene's length. For
+example, if ``K1`` is annotated to a 100 bp gene and a 300 bp gene, each with 1
+insert, its ``{normed}`` value is 1/100 + 1/300. Genes to which no insert maps
+do not change the value of their features. The gene lengths are taken from the
+``@SQ`` lines of the SAM header. An insert that maps to several genes with the
+same feature has its count split equally among them.
 
 Unmapped inserts are included in the output if ``{include_minus1}`` is true
 (default: ``True``).

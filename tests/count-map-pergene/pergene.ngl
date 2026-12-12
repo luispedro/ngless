@@ -1,0 +1,21 @@
+ngless '1.6'
+mapped = samfile('pergene.sam')
+
+# Functional-map features are normalized per gene, as MOCAT does: each read counts
+# 1/gene_length towards the features of the gene it maps to. g4 has both K1 and K2.
+write(count(mapped, features=['ko'], functional_map='pergene.map', multiple={all1}, normalization={raw}),
+      ofile='output.all1.raw.txt')
+write(count(mapped, features=['ko'], functional_map='pergene.map', multiple={all1}, normalization={normed}),
+      ofile='output.all1.normed.txt')
+write(count(mapped, features=['ko'], functional_map='pergene.map', multiple={all1}, normalization={scaled}),
+      ofile='output.all1.scaled.txt')
+write(count(mapped, features=['ko'], functional_map='pergene.map', multiple={all1}, normalization={fpkm}),
+      ofile='output.all1.fpkm.txt')
+write(count(mapped, features=['ko'], functional_map='pergene.map', multiple={dist1}, normalization={raw}),
+      ofile='output.dist1.raw.txt')
+write(count(mapped, features=['ko'], functional_map='pergene.map', multiple={dist1}, normalization={normed}),
+      ofile='output.dist1.normed.txt')
+write(count(mapped, features=['ko'], functional_map='pergene.map', multiple={dist1}, normalization={scaled}),
+      ofile='output.dist1.scaled.txt')
+write(count(mapped, features=['ko'], functional_map='pergene.map', multiple={dist1}, normalization={fpkm}),
+      ofile='output.dist1.fpkm.txt')

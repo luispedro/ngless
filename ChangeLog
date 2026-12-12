@@ -1,4 +1,12 @@
 Unreleased
+	* `count()` with a `functional_map` normalizes by gene length per gene, as
+	MOCAT does: a feature's `{normed}` value is the sum over its genes of
+	count/length (each read counts 1/length of its gene towards the gene's
+	features). Previously, `{scaled}` and `{fpkm}` did not divide by length at
+	all (`{scaled}` returned the raw counts), `{normed}` divided by the summed
+	length of all the feature's genes (including those with no reads) and
+	`dist1` weighted multi-mappers by raw counts. Normalizing now fails if a
+	gene with reads has no @SQ length. GFF and seqname counts are unchanged.
 	* gzip output (`.gz`) is compressed with multiple threads (`-j`), in 4 MB
 	blocks joined into one standard gzip stream. On a paired-end `preprocess` with
 	`-j8`, the run went from 133s to 70-79s; files are 0.06% larger and peak
