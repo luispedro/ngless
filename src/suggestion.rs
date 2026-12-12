@@ -40,16 +40,44 @@ pub fn find_suggestion<S: AsRef<str>>(used: &str, possible: &[S]) -> Option<Sugg
             })
         })
     };
+    // The closest option within an edit distance of 2 (the first one, among equally close).
     let best_match = || {
-        possible.iter().find_map(|s| {
-            let s = s.as_ref();
-            (edit_distance(used, s) <= 2).then(|| Suggestion {
+        possible
+            .iter()
+            .map(|s| (edit_distance(used, s.as_ref()), s.as_ref()))
+            .filter(|(d, _)| *d <= 2)
+            .min_by_key(|(d, _)| *d)
+            .map(|(_, s)| Suggestion {
                 suggestion: s.to_string(),
                 reason: "closest match".to_string(),
             })
+    };
+    // Each word abbreviates the corresponding word of an option: `keep-temp-files` for
+    // `keep-temporary-files`, `min_qual_val` for `min_quality_value`.
+    let abbreviation = || {
+        let words = |s: &str| -> Vec<String> {
+            s.split(['-', '_'])
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        let uw = words(used);
+        possible.iter().find_map(|s| {
+            let s = s.as_ref();
+            let sw = words(s);
+            (!uw.is_empty()
+                && uw.len() == sw.len()
+                && uw.iter().zip(&sw).all(|(u, w)| w.starts_with(u.as_str())))
+            .then(|| Suggestion {
+                suggestion: s.to_string(),
+                reason: "abbreviation".to_string(),
+            })
         })
     };
-    match_case.or_else(prefix_match).or_else(best_match)
+    match_case
+        .or_else(prefix_match)
+        .or_else(best_match)
+        .or_else(abbreviation)
 }
 
 /// Like [`find_suggestion`], but returns a ready-to-append message (or the empty string if no
@@ -125,6 +153,18 @@ fn edit_distance(a: &str, b: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggests_the_closest_and_abbreviations() {
+        // The closest candidate wins, not the first one within the distance.
+        let s = find_suggestion("colr", &["clr", "color"]).unwrap();
+        assert_eq!(s.suggestion, "clr");
+        let s = find_suggestion("colour", &["count", "color"]).unwrap();
+        assert_eq!(s.suggestion, "color");
+        let s = find_suggestion("--keep-temp-files", &["--keep-temporary-files"]).unwrap();
+        assert_eq!(s.suggestion, "--keep-temporary-files");
+        assert!(find_suggestion("--tempdir", &["--temporary-directory"]).is_none());
+    }
 
     #[test]
     fn edit_distance_basics() {

@@ -449,8 +449,8 @@ impl SamReader {
                 return Err(NgError::new(
                     NgErrorType::SystemError,
                     format!(
-                        "Failed samtools view (exit {:?}).\nError message was:\n{stderr}",
-                        status.code()
+                        "Failed samtools view ({}).\nError message was:\n{stderr}",
+                        crate::errors::describe_exit(&status)
                     ),
                 ));
             }

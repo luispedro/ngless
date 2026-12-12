@@ -36,8 +36,8 @@ fn run(args: &[&str], what: &str) -> NgResult<std::process::Output> {
         return Err(NgError::new(
             NgErrorType::SystemError,
             format!(
-                "Failed samtools {what} (exit {:?}).\nError message was:\n{}",
-                out.status.code(),
+                "Failed samtools {what} ({}).\nError message was:\n{}",
+                crate::errors::describe_exit(&out.status),
                 String::from_utf8_lossy(&out.stderr)
             ),
         ));

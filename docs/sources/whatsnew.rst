@@ -110,6 +110,14 @@ that were silent now give a warning.
   asked for a feature type or attribute that the GFF file does not contain; an
   unknown key in the configuration file or in a ``module.yaml``; and a block
   whose body is not indented.
+* Type checking reports all independent errors at once, instead of stopping at
+  the first unknown function.
+* Misspelled command-line options get a suggestion; a missing temporary
+  directory is reported before the run starts; a failed external tool says how
+  it failed (for example, killed by the system for using too much memory).
+* New warnings for ``write()``: reads written to a file whose name does not
+  end in a FastQ extension (such as ``.sam``), and two calls writing to the same
+  file.
 * Error messages are no longer coloured when colour is disabled (for example,
   when stderr is redirected to a file).
 

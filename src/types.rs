@@ -88,6 +88,33 @@ pub fn checktypes_with_warnings(
     ))
 }
 
+/// Whether `e` reads any of the variables in `vars`.
+fn mentions_any(e: &Expression, vars: &HashSet<String>) -> bool {
+    if vars.is_empty() {
+        return false;
+    }
+    let m = |x: &Expression| mentions_any(x, vars);
+    let kw = |kws: &[(Variable, Expression)]| kws.iter().any(|(_, x)| m(x));
+    match e {
+        Expression::Lookup(_, Variable(v)) => vars.contains(v),
+        Expression::ListExpression(es) | Expression::Sequence(es) => es.iter().any(m),
+        Expression::UnaryOp(_, a) | Expression::Assignment(_, a) => m(a),
+        Expression::BinaryOp(_, a, b) => m(a) || m(b),
+        Expression::Condition(c, t, f) => m(c) || m(t) || m(f),
+        Expression::IndexExpression(a, Index::One(i)) => m(a) || m(i),
+        Expression::IndexExpression(a, Index::Two(i, j)) => {
+            m(a) || i.as_deref().is_some_and(m) || j.as_deref().is_some_and(m)
+        }
+        Expression::FunctionCall(_, arg, kws, block) => {
+            m(arg) || kw(kws) || block.as_ref().is_some_and(|b| m(&b.body))
+        }
+        Expression::MethodCall(_, obj, arg, kws) => {
+            m(obj) || arg.as_deref().is_some_and(m) || kw(kws)
+        }
+        _ => false,
+    }
+}
+
 impl TypeChecker {
     fn error_in_line(&mut self, e: impl Into<String>) {
         let line = self.line;
@@ -97,17 +124,30 @@ impl TypeChecker {
         ));
     }
 
+    /// Give up on the current statement (the error has been reported); checking resumes with the
+    /// next one (see [`Self::infer_script`]).
     fn cannot_continue(&mut self) -> Abort {
-        self.errors.push("Cannot continue typechecking.".into());
         Abort
     }
 
     // --- inference -----------------------------------------------------------
 
+    /// Check each top-level statement. A statement that cannot be checked (e.g., it calls an
+    /// unknown function) does not stop the others from being checked, so that all independent
+    /// errors are reported at once. The variable it assigns has an unknown type, though, so any
+    /// later statement that uses it is skipped, rather than reported as a (spurious) second error.
     fn infer_script(&mut self, exprs: &[(usize, Expression)]) -> TR<()> {
+        let mut poisoned: HashSet<String> = HashSet::new();
         for (lno, e) in exprs {
             self.line = *lno as i64;
-            self.infer(e)?;
+            let skip = mentions_any(e, &poisoned);
+            if skip || self.infer(e).is_err() {
+                if let Expression::Assignment(Variable(v), _) = e {
+                    poisoned.insert(v.clone());
+                    self.defined.insert(v.clone());
+                    self.assigned.insert(v.clone());
+                }
+            }
         }
         Ok(())
     }
@@ -122,15 +162,25 @@ impl TypeChecker {
             }
             Expression::Assignment(Variable(v), expr) => {
                 let ltype = self.env_lookup(None, v)?;
+                let n_errors = self.errors.len();
                 let mrtype = self.ngl_type_of(expr)?;
-                self.check_assignment(ltype, mrtype.clone());
+                // An error in the right-hand side usually makes its type wrong or unknown too:
+                // reporting that as well would only repeat the same mistake.
+                let rhs_failed = self.errors.len() > n_errors;
+                if !rhs_failed {
+                    self.check_assignment(ltype, mrtype.clone());
+                }
                 // Mark the name defined even when the RHS type is unknown, so later uses are not
                 // also flagged as "undefined variable" on top of the right-hand-side error below.
                 self.defined.insert(v.clone());
                 self.assigned.insert(v.clone());
                 match mrtype {
                     None => {
-                        self.error_in_line("Cannot infer type for right-hand of assignment");
+                        if !rhs_failed {
+                            self.error_in_line(format!(
+                                "Cannot infer the type of the value assigned to `{v}`"
+                            ));
+                        }
                         Ok(())
                     }
                     Some(rtype) => {
@@ -330,11 +380,21 @@ impl TypeChecker {
                 if ta.as_ref() == Some(&String) && tb.as_ref() == Some(&String) {
                     return Ok(Some(String));
                 }
+                let names = (type_name(&ta), type_name(&tb));
                 let t = num_pair_result(ta, tb);
                 if t.is_none() {
-                    self.error_in_line(
-                        "Addition operator (+) must be applied to a pair of strings or numbers",
-                    );
+                    self.error_in_line(format!(
+                        "Addition operator (+) must be applied to two strings or two numbers, but \
+                         `{a} + {b}` adds a value of type {} to one of type {}{}",
+                        names.0,
+                        names.1,
+                        match (names.0.as_str(), names.1.as_str()) {
+                            ("String", "Integer" | "Double") | ("Integer" | "Double", "String") => {
+                                " (convert the number with `.to_string()` to concatenate them)"
+                            }
+                            _ => "",
+                        }
+                    ));
                 }
                 Ok(t)
             }
@@ -890,6 +950,40 @@ mod tests {
             checktypes(&script, &[], &[]).is_err(),
             "expected type error for script:\n{text}"
         );
+    }
+
+    fn error_text(text: &str) -> String {
+        let script = parse_ngless("test", true, text).expect("parse failed");
+        checktypes(&script, &[], &[]).unwrap_err().message
+    }
+
+    #[test]
+    fn independent_errors_are_all_reported() {
+        let e = error_text(
+            "ngless \"1.6\"\ninput = fastqq(\"x.fq\")\ninput = preprocess(input) using |r|:\n    \
+             r = substrim(r, min_quality=25)\nwrite(inptu, ofile=\"o.fq\")\n",
+        );
+        assert!(e.contains("(line 2): Unknown function 'fastqq'"), "{e}");
+        // Line 3 uses the variable whose definition failed: it is not reported again.
+        assert!(!e.contains("(line 3)"), "{e}");
+        assert!(
+            e.contains("(line 5): Could not find variable `inptu`"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn no_cascading_error_after_a_bad_right_hand_side() {
+        let e = error_text("ngless \"1.6\"\nx = \"a\" + 3\n");
+        assert_eq!(e.lines().count(), 1, "{e}");
+        assert!(e.contains("`\"a\" + 3` adds a value of type String to one of type Integer"));
+        assert!(e.contains(".to_string()"), "{e}");
+    }
+
+    #[test]
+    fn missing_import_is_suggested() {
+        let e = error_text("ngless \"1.6\"\nx = lock1([\"a\"])\n");
+        assert!(e.contains("import \"parallel\" version \"1.6\""), "{e}");
     }
 
     fn func_call(name: &str, arg: Expression, args: Vec<(Variable, Expression)>) -> Script {

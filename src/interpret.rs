@@ -1629,8 +1629,8 @@ impl Interpreter {
             return Err(NgError::new(
                 NgErrorType::SystemError,
                 format!(
-                    "Error running command for function {funcname}\n\texit code = {}\n\tstdout='{}'\n\tstderr='{}'",
-                    output.status.code().unwrap_or(-1),
+                    "Error running command for function {funcname}\n\t{}\n\tstdout='{}'\n\tstderr='{}'",
+                    crate::errors::describe_exit(&output.status),
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr),
                 ),

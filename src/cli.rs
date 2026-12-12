@@ -134,6 +134,44 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
 }
 
+/// The long options, for suggesting a correction to a misspelled one.
+const LONG_OPTIONS: &[&str] = &[
+    "--validate-only",
+    "--quiet",
+    "--trace",
+    "--no-trace",
+    "--subsample",
+    "--strict-threads",
+    "--no-strict-threads",
+    "--keep-temporary-files",
+    "--no-keep-temporary-files",
+    "--create-report",
+    "--no-create-report",
+    "--print-last",
+    "--experimental-features",
+    "--script",
+    "--color",
+    "--export-json",
+    "--html-report-directory",
+    "--jobs",
+    "--threads",
+    "--temporary-directory",
+    "--verbosity",
+    "--debug",
+    "--search-path",
+    "--config-file",
+    "--index-path",
+    "--no-header",
+    "--version",
+    "--help",
+    "--check-install",
+    "--print-path",
+    "--install-reference-data",
+    "--download-file",
+    "--download-demo",
+    "--create-reference-pack",
+];
+
 /// Options whose value is the next argument (`--option VALUE`), in every mode. Short options are
 /// listed after [`expand_short_options`] has split them off (`-eTEXT` is `-e`, `TEXT`).
 const VALUE_OPTIONS: &[&str] = &[
@@ -632,7 +670,21 @@ fn parse_args(args: &[String]) -> NgResult<RunOpts> {
             other if other.starts_with('-') && other != "-" => {
                 // Unknown flag: error out, mirroring optparse-applicative (`-` alone is a valid
                 // positional meaning STDIN, so it is *not* treated as a flag).
-                return Err(NgError::script(format!("Invalid option `{other}'")));
+                let name = other.split('=').next().unwrap_or(other);
+                let suggestion = if name.starts_with("--") {
+                    crate::suggestion::suggestion_message(name, LONG_OPTIONS)
+                } else {
+                    String::new()
+                };
+                let suggestion = if suggestion.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {suggestion}")
+                };
+                return Err(NgError::script(format!(
+                    "Invalid option `{other}'.{suggestion} Run `ngless --help` for the list of \
+                     options."
+                )));
             }
             _ => {
                 if opts.script.is_none() {
@@ -780,23 +832,46 @@ fn parse_jobs(s: &str) -> NgResult<usize> {
 }
 
 /// Read a script file as UTF-8 (mirrors the file/STDIN branches of `loadScript`). A bare `-` reads
-/// the script from standard input.
+/// the script from standard input. A leading byte-order mark (which some editors add) is skipped.
 fn load_script_file(fname: &str) -> NgResult<String> {
     use crate::errors::NgErrorType::SystemError;
-    if fname == "-" {
+    let bytes = if fname == "-" {
         use std::io::Read;
-        let mut s = String::new();
-        std::io::stdin().read_to_string(&mut s).map_err(|e| {
+        let mut b = Vec::new();
+        std::io::stdin().read_to_end(&mut b).map_err(|e| {
             NgError::new(
                 SystemError,
                 format!("Could not read script from STDIN: {e}"),
             )
         })?;
-        Ok(s)
+        b
     } else {
-        std::fs::read_to_string(fname)
-            .map_err(|e| NgError::new(SystemError, format!("Could not read {fname}: {e}")))
-    }
+        std::fs::read(fname)
+            .map_err(|e| NgError::new(SystemError, format!("Could not read {fname}: {e}")))?
+    };
+    script_text(fname, bytes)
+}
+
+/// Decode a script's bytes. Invalid UTF-8 is an error in the script (most likely, it is not a
+/// script at all), reported with the line where it occurs.
+fn script_text(fname: &str, bytes: Vec<u8>) -> NgResult<String> {
+    let bytes = match bytes.strip_prefix(b"\xef\xbb\xbf") {
+        Some(rest) => rest.to_vec(),
+        None => bytes,
+    };
+    String::from_utf8(bytes).map_err(|e| {
+        let valid = e.utf8_error().valid_up_to();
+        let bytes = e.as_bytes();
+        let line = 1 + bytes[..valid].iter().filter(|&&b| b == b'\n').count();
+        let hint = if bytes.starts_with(&[0x1f, 0x8b]) {
+            " It looks like a gzip-compressed file."
+        } else {
+            " Is it really an NGLess script?"
+        };
+        NgError::script(format!(
+            "The script '{fname}' is not valid UTF-8 text (line {line}).{hint}"
+        ))
+    })
 }
 
 fn arg_value(args: &[String], idx: usize, flag: &str) -> NgResult<String> {
@@ -1074,6 +1149,21 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
         return Ok(0);
     }
 
+    // Fail before the run starts (rather than at the first temporary file, possibly after a long
+    // computation) if the temporary directory is missing. Not checked by `-n`, as the script may
+    // be validated on a different machine from where it runs.
+    if !temp_dir.is_dir() {
+        return Err(NgError::new(
+            crate::errors::NgErrorType::SystemError,
+            format!(
+                "The temporary directory '{}' does not exist or is not a directory. It is set \
+                 with `-t/--temporary-directory`, or with the `temporary-directory` key of the \
+                 configuration file (the default is the system's temporary directory).",
+                temp_dir.display()
+            ),
+        ));
+    }
+
     // The run header is suppressed by `--no-header`/the config `print-header` key, or when the
     // script writes to STDOUT (mirrors `nConfPrintHeader` and `setQuiet` on `uses_STDOUT`).
     // Citations come from the script's imports, the loaded external modules and the tools its
@@ -1266,6 +1356,24 @@ fn split_digits(s: &str) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_bytes_are_decoded_with_good_errors() {
+        // A byte-order mark is skipped.
+        assert_eq!(
+            script_text("s.ngl", b"\xef\xbb\xbfx = 1\n".to_vec()).unwrap(),
+            "x = 1\n"
+        );
+        let e = script_text("s.ngl", b"x = 1\n\xff\n".to_vec()).unwrap_err();
+        assert_eq!(e.kind, crate::errors::NgErrorType::ScriptError);
+        assert!(
+            e.message.contains("not valid UTF-8 text (line 2)"),
+            "{}",
+            e.message
+        );
+        let e = script_text("s.ngl.gz", vec![0x1f, 0x8b, 0x08, 0xff]).unwrap_err();
+        assert!(e.message.contains("gzip-compressed"), "{}", e.message);
+    }
 
     fn expand(argv: &[&str]) -> Vec<String> {
         let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();

@@ -23,7 +23,7 @@ pub fn validate(funcs: &[Function], constants: &[String], script: &Script) -> Ng
     errs.extend(validate_map_ref(script));
     errs.extend(validate_no_constant_assignments(constants, script));
     errs.extend(validate_pure_functions(funcs, script));
-    errs.extend(validate_write_oname(script));
+    warn_write_ofile(script);
     errs.extend(validate_block_assignments(script));
     errs.extend(validate_statements(script));
     // Samtools-module check: only active when the module's functions are in scope.
@@ -946,49 +946,67 @@ fn validate_pure_functions(funcs: &[Function], script: &Script) -> Vec<String> {
 
 /// `validateWriteOName` in the original looks up an argument named "oname" (write actually
 /// uses "ofile"), so it is effectively dormant; ported faithfully.
-fn validate_write_oname(script: &Script) -> Vec<String> {
-    fn suffix_check(t: &NGLType, oname: &str) -> Option<String> {
-        match t {
-            NGLType::ReadSet => {
-                if oname.ends_with(".fa") {
-                    Some("Cannot save data in FASTA format.".to_string())
-                } else if oname.ends_with(".fq") || oname.ends_with(".fq.gz") {
-                    None
-                } else {
-                    Some(format!(
-                        "Cannot determine output format from filename '{oname}'"
-                    ))
-                }
-            }
-            _ => None,
-        }
-    }
-    let mut out = Vec::new();
+/// Warn about `write()` calls that are probably mistakes (they still run):
+///
+/// - reads (a `ReadSet`) written to a file whose name says it holds something else (`.sam`,
+///   `.fa`, ...): the file is written in FastQ format whatever its name;
+/// - two statements writing to the same (constant) file name, so that the second overwrites the
+///   output of the first. Writes in different branches of an `if` are not compared.
+///
+/// (This replaces `validateWriteOName`, which never fired: it looked for an `oname` argument,
+/// but the argument of `write()` is `ofile`.)
+fn warn_write_ofile(script: &Script) {
+    const COMPRESSION: &[&str] = &[".gz", ".bz2", ".xz", ".zst", ".zstd"];
+    const NOT_FASTQ: &[&str] = &["sam", "bam", "fa", "fasta", "fna", "tsv", "csv", "txt"];
+    let mut written: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (lno, e) in &script.body {
-        let mut local = Vec::new();
+        if let Expression::Condition(..) = e {
+            continue;
+        }
         recursive_analyse(e, &mut |x| {
-            if let Expression::FunctionCall(FuncName(name), arg0, args, _) = x {
-                if name == "write" {
-                    if let Expression::Lookup(Some(t), _) = arg0.as_ref() {
-                        if let Some(oname_e) = lookup_arg(args, "oname") {
-                            if let Some(oname) = static_string(oname_e) {
-                                if lookup_arg(args, "format").is_none() {
-                                    if let Some(msg) = suffix_check(t, &oname) {
-                                        local.push(msg);
-                                    }
-                                }
-                            }
-                        }
+            let Expression::FunctionCall(FuncName(name), arg0, args, _) = x else {
+                return;
+            };
+            if name != "write" {
+                return;
+            }
+            let Some(ofile) = lookup_arg(args, "ofile").and_then(static_string) else {
+                return;
+            };
+            if let Expression::Lookup(Some(NGLType::ReadSet), _) = arg0.as_ref() {
+                let base = COMPRESSION
+                    .iter()
+                    .find_map(|c| ofile.strip_suffix(c))
+                    .unwrap_or(&ofile);
+                if let Some((_, ext)) = base.rsplit_once('.') {
+                    if NOT_FASTQ.contains(&ext.to_ascii_lowercase().as_str()) {
+                        crate::output::warn(
+                            *lno,
+                            &format!(
+                                "Reads are written to '{ofile}' in FastQ format, although the \
+                                 file name ends in '.{ext}' (use '.fq' or '.fq.gz')."
+                            ),
+                        );
                     }
                 }
             }
+            if ofile == "/dev/stdout" {
+                return;
+            }
+            if let Some(prev) = written.insert(ofile.clone(), *lno) {
+                crate::output::warn(
+                    *lno,
+                    &format!(
+                        "This line writes to '{ofile}', as line {prev} already does: the output \
+                         of line {prev} will be overwritten."
+                    ),
+                );
+            }
         });
-        out.extend(add_lno(*lno, local));
     }
-    out
 }
 
-/// Minimal `staticValue` for string constants (enough for `validate_write_oname`).
+/// Minimal `staticValue` for string constants (enough for `warn_write_ofile`).
 fn static_string(e: &Expression) -> Option<String> {
     match e {
         Expression::ConstStr(s) => Some(s.clone()),

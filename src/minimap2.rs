@@ -110,8 +110,8 @@ pub fn create_index(fafile: &str) -> NgResult<()> {
         return Err(NgError::new(
             NgErrorType::SystemError,
             format!(
-                "Failed minimap2 index (exit {:?}).\nError message was:\n{}",
-                out.status.code(),
+                "Failed minimap2 index ({}).\nError message was:\n{}",
+                crate::errors::describe_exit(&out.status),
                 String::from_utf8_lossy(&out.stderr)
             ),
         ));

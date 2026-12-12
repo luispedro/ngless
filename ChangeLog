@@ -27,6 +27,22 @@ Unreleased
 	such. Runtime errors say which line of the script was executing.
 	* Unknown keys in the configuration file and in a module's `module.yaml`
 	give a warning (they were silently ignored).
+	* Type checking reports the errors of every statement, instead of
+	stopping at the first unknown function ("Cannot continue
+	typechecking"); statements that use a variable whose definition failed,
+	and follow-on errors of a wrong right-hand side, are not reported again.
+	* Warn about reads written to a file named `.sam`, `.fa`, `.tsv`, ...
+	(they are FastQ), and about two `write()` calls to the same file. The
+	existing check of output names never ran: it looked for an `oname`
+	argument, but `write()` takes `ofile`.
+	* Misspelled long command-line options get a suggestion (including
+	abbreviations, `--keep-temp-files`), and "did you mean" suggestions now
+	pick the closest match rather than the first one that is close enough.
+	* A missing temporary directory (`-t`) is reported before the run starts.
+	* A failed external tool reports its exit code, or the signal that killed
+	it (SIGKILL often means it ran out of memory), instead of `Some(1)`.
+	* A script that is not valid UTF-8 is a script error giving the line
+	(and noting a gzipped file); a leading byte-order mark is ignored.
 	* Fatal error messages are only coloured when colour is enabled
 	(`--color`, `NO_COLOR`, or stderr is a terminal); before, they always
 	included the escape codes.

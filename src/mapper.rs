@@ -207,8 +207,8 @@ pub(crate) fn run_mapper_process(
         return Err(NgError::new(
             NgErrorType::SystemError,
             format!(
-                "Failed {label} (exit {:?}).\nError message was:\n{}",
-                status.code(),
+                "Failed {label} ({}).\nError message was:\n{}",
+                crate::errors::describe_exit(&status),
                 String::from_utf8_lossy(&stderr)
             ),
         ));
@@ -228,8 +228,8 @@ fn run(args: &[&str], what: &str) -> NgResult<std::process::Output> {
         return Err(NgError::new(
             NgErrorType::SystemError,
             format!(
-                "Failed bwa {what} (exit {:?}).\nError message was:\n{}",
-                out.status.code(),
+                "Failed bwa {what} ({}).\nError message was:\n{}",
+                crate::errors::describe_exit(&out.status),
                 String::from_utf8_lossy(&out.stderr)
             ),
         ));
