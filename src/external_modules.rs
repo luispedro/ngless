@@ -665,6 +665,12 @@ pub fn is_known_module(name: &str) -> bool {
 
 /// Download a known external module into the user data directory (mirrors `downloadModule`). Returns
 /// the module directory (`<user-data>/Modules/<name>.ngm/<version>`).
+///
+/// The archive (laid out as `Modules/<name>.ngm/<version>/...`) is unpacked into a private staging
+/// directory, checked for `module.yaml`, and only that module directory is published, atomically,
+/// under a per-module lock. Concurrent downloads of the same module wait for each other; downloads
+/// of different modules no longer share any archive or temporary path, and a failed download never
+/// leaves a partial module behind. Other archive content outside the module directory is ignored.
 fn download_module(name: &str, version: &str) -> NgResult<PathBuf> {
     let data_dir = crate::reference::user_data_directory().ok_or_else(|| {
         NgError::new(
@@ -680,7 +686,28 @@ fn download_module(name: &str, version: &str) -> NgResult<PathBuf> {
         base_url.trim_end_matches('/'),
         nameversion.to_string_lossy()
     );
-    crate::reference::download_expand_tar(&url, &data_dir)?;
+    use crate::reference::{download_lock_parameters, download_to_staging, publish_dir};
+    crate::lockfile::with_lock_file(download_lock_parameters(&destdir), || {
+        // Another process may have installed it while we waited for the lock.
+        if destdir.join("module.yaml").is_file() {
+            return Ok(());
+        }
+        let staging = download_to_staging(&url, &data_dir.join("Modules"))?;
+        let staged = staging.path().join("Modules").join(&nameversion);
+        if !staged.join("module.yaml").is_file() {
+            return Err(NgError::new(
+                NgErrorType::DataError,
+                format!(
+                    "Module archive downloaded from {url} does not contain '{}'.",
+                    Path::new("Modules")
+                        .join(&nameversion)
+                        .join("module.yaml")
+                        .display()
+                ),
+            ));
+        }
+        publish_dir(&staged, &destdir)
+    })?;
     Ok(destdir)
 }
 

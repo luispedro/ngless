@@ -189,20 +189,7 @@ fn download_if_url(basedir: &Path, fname: &str, path: Option<&str>) -> NgResult<
     fs::create_dir_all(&cached_dir).ok();
     let local = cached_dir.join(fname);
     if !local.is_file() {
-        let lock_fname = {
-            let mut p = local.as_os_str().to_os_string();
-            p.push(".download.lock");
-            PathBuf::from(p)
-        };
-        let params = LockParameters {
-            lock_fname,
-            max_age: Duration::from_secs(300),
-            when_exists: WhenExistsStrategy::IfLockedRetry {
-                nr_retries: 37 * 60,
-                time_between: Duration::from_secs(60),
-            },
-            mtime_update: true,
-        };
+        let params = download_lock_parameters(&local);
         let local_c = local.clone();
         let url = path.to_string();
         with_lock_file(params, || {
@@ -287,15 +274,48 @@ pub fn install_data(
     // known concurrency gap noted in the migration plan. The lock parameters mirror
     // `downloadIfUrl`'s. We recheck `find_data_files` under the lock: another process may have
     // finished the install while we waited.
+    //
+    // The install itself is transactional: the archive is downloaded and unpacked into a private
+    // staging directory next to `destdir`, checked for the reference FASTA, and only then renamed
+    // into place. A failed or interrupted install therefore never leaves a partial `destdir` that a
+    // later run would mistake for a complete reference (`find_data_files` only checks the FASTA).
+    let parent = destdir.parent().unwrap_or(&basedir).to_path_buf();
+    with_lock_file(download_lock_parameters(&destdir), || {
+        if find_data_files(refname).is_some() {
+            return Ok(());
+        }
+        crate::output::info(0, &format!("Starting download from {url}"));
+        let staging = download_to_staging(&url, &parent)?;
+        if !staging.path().join(REFERENCE_PATH).is_file() {
+            return Err(NgError::new(
+                NgErrorType::DataError,
+                format!(
+                    "Reference archive downloaded from {url} does not contain the expected file \
+                     '{REFERENCE_PATH}'."
+                ),
+            ));
+        }
+        publish_dir(staging.path(), &destdir)?;
+        crate::output::info(0, "Reference download completed!");
+        Ok(())
+    })?;
+    Ok(destdir)
+}
+
+/// Lock parameters guarding the installation of `target` (a reference or module directory, or a
+/// cached file): the lock file is `<target>.download.lock`, so concurrent installs of the same
+/// package serialise while installs of different packages proceed independently. The parent
+/// directory is created so the lock file can be.
+pub(crate) fn download_lock_parameters(target: &Path) -> LockParameters {
     let lock_fname = {
-        let mut p = destdir.as_os_str().to_os_string();
+        let mut p = target.as_os_str().to_os_string();
         p.push(".download.lock");
         PathBuf::from(p)
     };
     if let Some(parent) = lock_fname.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let params = LockParameters {
+    LockParameters {
         lock_fname,
         max_age: Duration::from_secs(300),
         when_exists: WhenExistsStrategy::IfLockedRetry {
@@ -303,17 +323,145 @@ pub fn install_data(
             time_between: Duration::from_secs(60),
         },
         mtime_update: true,
-    };
-    with_lock_file(params, || {
-        if find_data_files(refname).is_some() {
-            return Ok(());
-        }
-        crate::output::info(0, &format!("Starting download from {url}"));
-        download_expand_tar(&url, &destdir)?;
-        crate::output::info(0, "Reference download completed!");
-        Ok(())
+    }
+}
+
+/// A path next to `base` that no other process or thread will choose: `base` with
+/// `.ngless-<tag>-<pid>-<nanos>-<counter>` appended. Used for temporary download files and
+/// staging directories, which must live on the same filesystem as their final location so that
+/// publishing them is a single `rename`.
+fn unique_sibling(base: &Path, tag: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut p = base.as_os_str().to_os_string();
+    p.push(format!(".ngless-{tag}-{}-{nanos}-{n}", std::process::id()));
+    PathBuf::from(p)
+}
+
+/// A private directory into which a downloaded archive is unpacked before it is published. It is
+/// removed (with whatever is left in it) when dropped, so a failed install cleans up after itself.
+pub(crate) struct StagingDir {
+    path: PathBuf,
+}
+
+impl StagingDir {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        // After a successful `publish_dir(self.path(), ..)` the directory no longer exists; the
+        // error is ignored.
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Download the `.tar.gz` at `url` and unpack it into a fresh, exclusively created staging
+/// directory inside `parent` (which is created if needed). The archive itself goes to an exclusive
+/// temporary file that is removed afterwards. Nothing outside the staging directory is touched, so
+/// concurrent downloads (even of different packages into the same `parent`) cannot interfere.
+///
+/// Archives are trusted content (references and external modules, which may run commands, come
+/// from the configured download server). The `tar` crate refuses entries with absolute paths or
+/// `..` components, so extraction stays inside the staging directory.
+pub(crate) fn download_to_staging(url: &str, parent: &Path) -> NgResult<StagingDir> {
+    fs::create_dir_all(parent).map_err(|e| {
+        NgError::new(
+            NgErrorType::SystemError,
+            format!("Could not create directory {}: {e}", parent.display()),
+        )
     })?;
-    Ok(destdir)
+    let staging_path = unique_sibling(&parent.join("download"), "staging");
+    fs::create_dir(&staging_path).map_err(|e| {
+        NgError::new(
+            NgErrorType::SystemError,
+            format!(
+                "Could not create staging directory {}: {e}",
+                staging_path.display()
+            ),
+        )
+    })?;
+    let staging = StagingDir { path: staging_path };
+    unpack_tar_from_url(url, staging.path(), staging.path())?;
+    Ok(staging)
+}
+
+/// Download the `.tar.gz` at `url` to an exclusive temporary file next to `tar_base` and unpack it
+/// into `destdir`, removing the archive afterwards (whether or not unpacking succeeded).
+fn unpack_tar_from_url(url: &str, tar_base: &Path, destdir: &Path) -> NgResult<()> {
+    let tar_name = unique_sibling(tar_base, "archive");
+    let result = (|| {
+        download_file(url, &tar_name)?;
+        let f = fs::File::open(&tar_name).map_err(|e| {
+            NgError::new(
+                NgErrorType::SystemError,
+                format!("Could not open downloaded file {}: {e}", tar_name.display()),
+            )
+        })?;
+        let gz = flate2::read::GzDecoder::new(f);
+        let mut archive = tar::Archive::new(gz);
+        archive.unpack(destdir).map_err(|e| {
+            NgError::new(
+                NgErrorType::DataError,
+                format!(
+                    "Could not unpack archive downloaded from {url} into {}: {e}",
+                    destdir.display()
+                ),
+            )
+        })
+    })();
+    let _ = fs::remove_file(&tar_name);
+    result
+}
+
+/// Atomically publish the fully prepared directory `src` as `dest` (same filesystem) with a single
+/// `rename`. Callers hold the package's download lock and have already established that `dest` is
+/// not a complete install, so an existing `dest` is a leftover partial install (e.g. from an older
+/// NGLess that unpacked in place): it is moved aside and deleted. Readers see either no `dest` or
+/// the complete one.
+pub(crate) fn publish_dir(src: &Path, dest: &Path) -> NgResult<()> {
+    if let Some(parent) = dest.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let old = if fs::symlink_metadata(dest).is_ok() {
+        let aside = unique_sibling(dest, "old");
+        fs::rename(dest, &aside).map_err(|e| {
+            NgError::new(
+                NgErrorType::SystemError,
+                format!(
+                    "Could not move incomplete install {} out of the way: {e}",
+                    dest.display()
+                ),
+            )
+        })?;
+        Some(aside)
+    } else {
+        None
+    };
+    if let Err(e) = fs::rename(src, dest) {
+        if let Some(aside) = &old {
+            let _ = fs::rename(aside, dest);
+        }
+        return Err(NgError::new(
+            NgErrorType::SystemError,
+            format!(
+                "Could not install {} into {}: {e}",
+                src.display(),
+                dest.display()
+            ),
+        ));
+    }
+    if let Some(aside) = old {
+        let _ = fs::remove_dir_all(&aside).or_else(|_| fs::remove_file(&aside));
+    }
+    Ok(())
 }
 
 /// Choose where to install a reference: the global data directory if it is creatable and writable,
@@ -344,11 +492,13 @@ fn is_writable(dir: &Path) -> bool {
     }
 }
 
-/// Download a `.tar.gz` from `url` and expand it into `destdir` (mirrors `downloadExpandTar`):
-/// download to `<destdir>.tar.gz`, gunzip+untar into `destdir`, then remove the tarball.
+/// Download a `.tar.gz` from `url` and expand it directly into `destdir` (mirrors
+/// `downloadExpandTar`). The archive is downloaded to an exclusive temporary file next to `destdir`
+/// and removed afterwards.
 ///
-/// Public so the `--download-demo` sub-mode (`DownloadDemoMode` in `Execs/Main.hs`) can expand a
-/// demo tarball into the current directory.
+/// This unpacks *in place* and is therefore not transactional: it is only used by the interactive
+/// `--download-demo` sub-mode to expand a demo into the current directory. References and external
+/// modules are installed through [`download_to_staging`] + [`publish_dir`] instead.
 pub fn download_expand_tar(url: &str, destdir: &Path) -> NgResult<()> {
     fs::create_dir_all(destdir).map_err(|e| {
         NgError::new(
@@ -356,33 +506,7 @@ pub fn download_expand_tar(url: &str, destdir: &Path) -> NgResult<()> {
             format!("Could not create directory {}: {e}", destdir.display()),
         )
     })?;
-    let tar_name = {
-        let mut p = destdir.as_os_str().to_os_string();
-        p.push(".tar.gz");
-        PathBuf::from(p)
-    };
-
-    download_file(url, &tar_name)?;
-
-    let f = fs::File::open(&tar_name).map_err(|e| {
-        NgError::new(
-            NgErrorType::SystemError,
-            format!("Could not open downloaded file {}: {e}", tar_name.display()),
-        )
-    })?;
-    let gz = flate2::read::GzDecoder::new(f);
-    let mut archive = tar::Archive::new(gz);
-    archive.unpack(destdir).map_err(|e| {
-        NgError::new(
-            NgErrorType::DataError,
-            format!(
-                "Could not unpack reference archive downloaded from {url} into {}: {e}",
-                destdir.display()
-            ),
-        )
-    })?;
-    let _ = fs::remove_file(&tar_name);
-    Ok(())
+    unpack_tar_from_url(url, &destdir.join("download"), destdir)
 }
 
 /// Download `url` to `dest` over HTTP(S) (mirrors `downloadFile`). Sends the same `User-Agent`
@@ -413,18 +537,20 @@ pub fn download_file(url: &str, dest: &Path) -> NgResult<()> {
         .and_then(|s| s.trim().parse::<u64>().ok());
 
     // Stream the body to `dest`, writing to a temporary sibling first so a partial download never
-    // leaves a corrupt file in place (mirrors `sinkFileCautious`).
-    let tmp = {
-        let mut p = dest.as_os_str().to_os_string();
-        p.push(".download-tmp");
-        PathBuf::from(p)
-    };
-    let mut out = fs::File::create(&tmp).map_err(|e| {
-        NgError::new(
-            NgErrorType::SystemError,
-            format!("Could not create {}: {e}", tmp.display()),
-        )
-    })?;
+    // leaves a corrupt file in place (mirrors `sinkFileCautious`). The temporary name is unique and
+    // created exclusively, so concurrent downloads to the same `dest` cannot write into each other's
+    // file; the final `rename` is atomic.
+    let tmp = unique_sibling(dest, "download-tmp");
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| {
+            NgError::new(
+                NgErrorType::SystemError,
+                format!("Could not create {}: {e}", tmp.display()),
+            )
+        })?;
     let mut reader = resp.into_reader();
     let stream_result = match content_length {
         Some(total) if total > 0 => stream_with_progress(url, &mut reader, &mut out, total),
@@ -680,4 +806,122 @@ pub fn data_directories() -> Vec<String> {
         dirs.push(global.to_string_lossy().into_owned());
     }
     dirs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::BufRead;
+
+    /// Serve `body` with the given HTTP status to each of `n` connections on a local port; returns
+    /// the base URL.
+    fn serve(status: u16, body: Vec<u8>, n: usize) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(n) {
+                let mut stream = stream.unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 0 {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn targz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut builder = tar::Builder::new(gz);
+        for (name, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, *data).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = unique_sibling(&std::env::temp_dir().join("ngless-reference-test"), tag);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn unique_siblings_differ() {
+        let base = Path::new("/x/y");
+        assert_ne!(unique_sibling(base, "t"), unique_sibling(base, "t"));
+        assert_eq!(unique_sibling(base, "t").parent(), Some(Path::new("/x")));
+    }
+
+    #[test]
+    fn staged_install_publishes_complete_tree_only() {
+        let parent = scratch("staged");
+        let url = serve(200, targz(&[(REFERENCE_PATH, b">a\nACGT\n")]), 1);
+        let dest = parent.join("ref");
+        // A leftover partial install (no FASTA) is replaced.
+        fs::create_dir_all(dest.join("Annotation")).unwrap();
+        let staging = download_to_staging(&format!("{url}/r.tar.gz"), &parent).unwrap();
+        assert!(staging.path().join(REFERENCE_PATH).is_file());
+        publish_dir(staging.path(), &dest).unwrap();
+        drop(staging);
+        assert!(dest.join(REFERENCE_PATH).is_file());
+        assert!(!dest.join("Annotation").exists());
+        // No archive, temporary, staging or set-aside paths are left behind.
+        assert_eq!(names(&parent), vec!["ref".to_string()]);
+        fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[test]
+    fn failed_download_leaves_nothing_behind() {
+        let parent = scratch("failed");
+        let url = serve(404, b"not found".to_vec(), 1);
+        assert!(download_to_staging(&format!("{url}/r.tar.gz"), &parent).is_err());
+        assert!(names(&parent).is_empty());
+
+        // A corrupt archive is likewise cleaned up.
+        let url = serve(200, b"this is not a gzip file".to_vec(), 1);
+        assert!(download_to_staging(&format!("{url}/r.tar.gz"), &parent).is_err());
+        assert!(names(&parent).is_empty());
+        fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[test]
+    fn concurrent_downloads_do_not_share_paths() {
+        let parent = scratch("concurrent");
+        let a = serve(200, targz(&[("Modules/a.ngm/1.0/module.yaml", b"a")]), 1);
+        let b = serve(200, targz(&[("Modules/b.ngm/1.0/module.yaml", b"b")]), 1);
+        let (pa, pb) = (parent.clone(), parent.clone());
+        let ta = std::thread::spawn(move || download_to_staging(&format!("{a}/a"), &pa).unwrap());
+        let tb = std::thread::spawn(move || download_to_staging(&format!("{b}/b"), &pb).unwrap());
+        let (sa, sb) = (ta.join().unwrap(), tb.join().unwrap());
+        assert_ne!(sa.path(), sb.path());
+        assert!(sa.path().join("Modules/a.ngm/1.0/module.yaml").is_file());
+        assert!(!sa.path().join("Modules/b.ngm").exists());
+        assert!(sb.path().join("Modules/b.ngm/1.0/module.yaml").is_file());
+        drop((sa, sb));
+        assert!(names(&parent).is_empty());
+        fs::remove_dir_all(&parent).unwrap();
+    }
 }

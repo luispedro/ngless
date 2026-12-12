@@ -88,3 +88,9 @@ writable (e.g., when running as the user who owns the installation, or with
 
 If the reference is already installed, nothing is downloaded. Otherwise, a
 progress bar is displayed while downloading.
+
+Installation is atomic: the archive is unpacked into a temporary directory next
+to its final location and moved into place only once it is complete. If the
+download is interrupted, nothing is installed and the next run starts again.
+If several NGLess processes need the same reference, one downloads it while the
+others wait.

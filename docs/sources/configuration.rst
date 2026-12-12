@@ -84,6 +84,8 @@ system dependent, on Linux, typically it is ``$HOME/.local/share/ngless/``).
 ``download-url``: base URL from which reference data, modules, and demos are
 downloaded (default: ``https://ngless-resources.big-data-biology.org/``). The
 ``NGLESS_DOWNLOAD_BASE_URL`` environment variable overrides it.
+Only point it at a server you trust: downloaded modules can define commands
+that NGLess runs, so their archives are treated as trusted code.
 
 Debug options
 ~~~~~~~~~~~~~

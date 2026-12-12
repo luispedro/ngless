@@ -80,6 +80,12 @@ collide) or in which an entry is repeated. Previously, the two entries shared a
 lock: once one had been processed, the other was silently skipped, and
 ``collect()`` reported the same results for both. See :doc:`backwards`.
 
+**Downloads:** references and external modules are installed atomically: the
+archive is unpacked into a private directory, checked, and only then moved into
+place. An interrupted or failed download no longer leaves a partial reference
+that later runs would use as if it were complete, and several NGLess processes
+can download different modules at the same time without interfering.
+
 Version 1.6.2
 -------------
 

@@ -1,4 +1,10 @@
 Unreleased
+	* Reference and module downloads are installed atomically: the archive is
+	unpacked into a private staging directory, checked, and then moved into
+	place under a per-package lock. Previously, an interrupted or failed
+	download could leave a partial reference that later runs treated as
+	installed, and concurrent downloads of different modules shared the same
+	archive and temporary file names.
 	* Citations declared by external modules (`citation:`/`citations:` in
 	`module.yaml`) are now printed in the run header, as documented; they were
 	ignored. `map()` cites only the mapper it uses (with `mapper='minimap2'`,
