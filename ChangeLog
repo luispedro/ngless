@@ -1,4 +1,9 @@
 Unreleased
+	* Rerunning a script replaces its HTML report directory
+	(`<script>.output_ngless`, or the `-o` directory). Previously, if the
+	directory already had an `index.html`, the report was not written, so it
+	silently kept showing the first run's script and QC statistics. The
+	`index.html` is now written last, after the other report files.
 	* `count()` with `normalization={scaled}` or `{fpkm}` reports zero counts
 	when no read is assigned to any feature (empty or all-unmapped input).
 	Previously, the counts came out as NaN and the rows were silently

@@ -117,6 +117,13 @@ processing). See :doc:`backwards`.
 
 **Fixes:**
 
+* Rerunning a script replaces its HTML report (``<script>.output_ngless``, or
+  the ``-o``/``--html-report-directory`` directory). Previously, once the
+  directory contained a report, later runs left it untouched, so it silently
+  kept showing the first run's script and QC statistics (for example, after the
+  input files changed). The ``index.html`` file is now written after all the
+  other report files, so a run that fails while writing the report does not
+  leave one that looks complete. See :doc:`backwards`.
 * ``count`` with ``normalization={scaled}`` or ``normalization={fpkm}``
   reports zero counts when no read is assigned to any feature (for example, an
   empty or all-unmapped sample). Previously, these rows were silently missing from

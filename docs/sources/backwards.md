@@ -107,6 +107,12 @@ declare `ngless "1.6"` to run.
   specification, so they could not be used in a workflow. It was only available
   with `--experimental-features`, which documents that such features may change
   at any time.
+- Each run replaces the HTML report directory (`<script>.output_ngless`, or
+  the directory given with `-o`/`--html-report-directory`) (since NGLess 1.7).
+  Before, if the directory already contained an `index.html`, the report was
+  not written at all, so after a rerun it still showed the previous run's
+  script and statistics as if they were current. Copy a report elsewhere (or
+  use a different `-o` directory) to keep it.
 - `import "motus"` and `import "soap"` are rejected (use the [external mOTUs
   module](motus3.md) with `local import`).
 - The values of the `{hash}` auto-comment (and of the `parallel` module's lock

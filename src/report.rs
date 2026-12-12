@@ -112,9 +112,11 @@ struct MapOut<'a> {
 /// `fq.tsv`/`mappings.tsv` machine-readable statistics (mirrors the block in Haskell's
 /// `modeExec DefaultMode` that runs `setupHtmlViewer` + `writeOutputJS` + `writeOutputTSV`).
 ///
-/// If `index.html` already exists in `report_dir` the whole write is skipped, mirroring
-/// `setupHtmlViewer`'s existence guard (which avoids clobbering a report a previous run wrote to a
-/// shared, explicitly-named `-o` directory).
+/// An existing report in `report_dir` is replaced, so the report always describes the run that just
+/// finished (a rerun on changed inputs must not keep presenting the previous run's QC). The old
+/// `index.html` is removed first and the new one is written *last*, after every data file: it acts
+/// as the completion marker, so a failure part-way leaves no `index.html` (rather than an
+/// apparently complete report mixing two runs), and the next run rewrites the directory.
 pub(crate) fn write_report(
     report_dir: &Path,
     script_name: &str,
@@ -125,10 +127,12 @@ pub(crate) fn write_report(
     map_stats: &[MapInfo],
 ) -> NgResult<()> {
     let index = report_dir.join("index.html");
-    if index.exists() {
-        return Ok(());
-    }
     std::fs::create_dir_all(report_dir).map_err(|e| io_err(report_dir, e))?;
+    match std::fs::remove_file(&index) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&index, e)),
+    }
 
     // Lines that carry QC / mapping statistics, so the script listing can link them (ports
     // `wrapScript`: a line is tagged if its number is in the fq-stats' `scriptLno` / the map-stats'
@@ -213,7 +217,6 @@ pub(crate) fn write_report(
     let json = json.replace('<', "\\u003c");
     let html = TEMPLATE.replace("{{DATA}}", &json);
 
-    write_file(&index, html.as_bytes())?;
     write_file(&report_dir.join("script.ngl"), script_text.as_bytes())?;
     write_file(
         &report_dir.join("citations.txt"),
@@ -227,6 +230,8 @@ pub(crate) fn write_report(
         &report_dir.join("mappings.tsv"),
         format_map_tsv(map_stats).as_bytes(),
     )?;
+    // Last: `index.html` marks the report as complete.
+    write_file(&index, html.as_bytes())?;
     Ok(())
 }
 
@@ -394,12 +399,26 @@ mod tests {
         assert!(dir.join("script.ngl").exists());
         assert!(dir.join("fq.tsv").exists());
         assert!(dir.join("mappings.tsv").exists());
-        // A second call is a no-op (existence guard).
+        // A second run replaces the whole report: nothing from the first run survives.
         std::fs::write(dir.join("index.html"), "SENTINEL").unwrap();
-        write_report(&dir, "test.ngl", script, &[], &[], &[], &[]).unwrap();
+        let script2 = "ngless \"1.6\"\n";
+        write_report(&dir, "test.ngl", script2, &[], &[], &[fq("b.fq", 1)], &[]).unwrap();
+        let html = std::fs::read_to_string(dir.join("index.html")).unwrap();
+        assert!(html.contains("const REPORT_DATA = {"));
+        assert!(html.contains("b.fq") && !html.contains("a.fq"));
         assert_eq!(
-            std::fs::read_to_string(dir.join("index.html")).unwrap(),
-            "SENTINEL"
+            std::fs::read_to_string(dir.join("script.ngl")).unwrap(),
+            script2
+        );
+        let fq_tsv = std::fs::read_to_string(dir.join("fq.tsv")).unwrap();
+        assert!(fq_tsv.contains("b.fq") && !fq_tsv.contains("a.fq"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("mappings.tsv")).unwrap(),
+            ""
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("citations.txt")).unwrap(),
+            ""
         );
 
         std::fs::remove_dir_all(&dir).unwrap();
