@@ -157,6 +157,11 @@ declare `ngless "1.6"` to run.
   known module (such as `igc`) is only downloaded for a version made of
   letters, digits, `.`, `_`, `-` and `+`. Before, the version was used as is,
   so it could name a directory outside the modules directory.
+- `-q`/`--quiet` (and `-v quiet`) hide the run header, that is, the version
+  banner and the list of citations printed to standard output (since NGLess
+  1.7). Before, quiet verbosity only silenced the messages printed to standard
+  error. To keep the header, do not use `--quiet`; to hide only the header,
+  use `--no-header`. The citations are also listed in the HTML report.
 - `import "motus"` and `import "soap"` are rejected (use the [external mOTUs
   module](motus3.md) with `local import`).
 - The values of the `{hash}` auto-comment (and of the `parallel` module's lock

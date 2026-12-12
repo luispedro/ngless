@@ -62,7 +62,8 @@ variable or, if it is not set, ``/tmp``).
 if the output is a terminal), ``no`` (never use color), ``force`` (use color even
 if writing to a file or pipe), ``yes`` (synonym of ``force``).
 
-``print-header``: whether to print ngless banner (version info...).
+``print-header``: whether to print ngless banner (version info...). The banner
+is never printed with ``--no-header`` or ``-q``/``--quiet``.
 
 ``user-directory``: user writable directory to cache downloads (default is
 system dependent, on Linux, typically it is ``$HOME/.local/share/ngless/``).

@@ -151,7 +151,7 @@ so even peak usage stays within the limit.
 | `-o`, `--html-report-directory PATH` | Report output directory |
 | `--create-report` / `--no-create-report` | Force / disable the HTML run report |
 | `-v`, `--verbosity quiet\|normal\|full` | Verbosity |
-| `-q`, `--quiet` | Suppress informational output |
+| `-q`, `--quiet` | Suppress informational output and the run header (as does `-v quiet`) |
 | `--trace` / `--no-trace` | Maximum verbosity |
 | `--no-header` | Do not print the run header |
 | `--color auto\|no\|force\|yes` | Color output |

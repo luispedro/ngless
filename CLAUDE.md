@@ -91,7 +91,8 @@ version; differs from Cargo only for pre-releases, `-beta` vs `.beta`), `src/lib
 (`VERSION_STR`, `VERSION_STR_LONG`, `DATE_STR` and their unit tests), `docs/sources/conf.py`,
 `CITATION.cff`, `skills/SKILL.md`, this file, the `ChangeLog` (rename the unreleased block),
 `docs/sources/whatsnew.rst`, `README.md`'s release-docs link, and the version in the header
-line of `tests/*/expected.stdout.txt`.
+line of `tests/citation-external-module/expected.stdout.txt` (the only test run without `--quiet`,
+which hides the header).
 
 ## Architecture
 

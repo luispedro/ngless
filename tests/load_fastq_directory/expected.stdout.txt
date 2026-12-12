@@ -1,11 +1,1 @@
-NGLess v1.6.2 (C) NGLess authors
-https://ngless.readthedocs.io
-
-When publishing results from this script, please cite the following references:
-
-	 - Coelho, L.P., Alves, R., Monteiro, P., Huerta-Cepas, J., Freitas, A.T., and Bork, P.,
-	 NG-meta-profiler: fast processing of metagenomes using NGLess, a domain-specific language. in
-	 Microbiome 7:84 (2019). DOI: https://doi.org/10.1186/s40168-019-0684-8
-
-
 sample

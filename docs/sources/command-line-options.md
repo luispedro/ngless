@@ -66,6 +66,19 @@ A few options are useful for debugging:
                              opposite of --keep-temporary-files
 
 
+## Output
+
+    -q,--quiet               Suppress informational output (and the header)
+    -v,--verbosity ARG       Verbosity level (quiet|normal|full)
+    --no-header              Do not print the run header
+
+By default, NGLess starts a run by printing a header to standard output: the
+version and the references to cite for the script. `--no-header` (or the
+`print-header` configuration option) hides it. Quiet verbosity (`-q` or `-v
+quiet`) hides the header as well as the informational messages printed to
+standard error; warnings and errors are still shown. The header is also not
+printed when the script itself writes to standard output.
+
 ## QC Reporting
 
    --create-report          create the report directory

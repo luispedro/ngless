@@ -143,6 +143,9 @@ processing). See :doc:`backwards`.
   example, ``ngless -e --version`` printed the version instead of running the
   (invalid) inline script ``--version``, and an inline script or output
   directory named like ``--download-demo`` switched to that mode.
+* ``-q``/``--quiet`` (or ``-v quiet``) now also hides the run header (the
+  version banner and citations), which was still printed to standard output.
+  See :doc:`backwards`.
 * Rerunning a script replaces its HTML report (``<script>.output_ngless``, or
   the ``-o``/``--html-report-directory`` directory). Previously, once the
   directory contained a report, later runs left it untouched, so it silently

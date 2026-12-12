@@ -105,7 +105,7 @@ pub(crate) fn help_text() -> String {
          \x20     --create-report            Write an HTML run report (default for script files)\n\
          \x20     --no-create-report         Do not write an HTML run report\n\
          \x20 -v, --verbosity LEVEL          Set verbosity level (quiet|normal|full)\n\
-         \x20 -q, --quiet                    Suppress informational output\n\
+         \x20 -q, --quiet                    Suppress informational output (and the header)\n\
          \x20     --trace                    Highest verbosity mode (print all trace messages)\n\
          \x20     --no-trace                 Opposite of --trace\n\
          \x20     --no-header                Do not print the run header\n\

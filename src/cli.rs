@@ -846,8 +846,10 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
     if let Some(c) = opts.color {
         config.color = c;
     }
-    // `--no-header` also disables the banner (mirrors `nConfPrintHeader && not no_header`).
-    if opts.no_header {
+    // `--no-header` also disables the banner (mirrors `nConfPrintHeader && not no_header`), and so
+    // does quiet verbosity (`-q/--quiet` or `-v quiet`). In Haskell, quiet verbosity only silenced
+    // the messages on stderr, and the banner was still printed (to stdout).
+    if opts.no_header || opts.quiet || opts.verbosity == Verbosity::Quiet {
         config.print_header = false;
     }
     // Publish the resolved configuration process-globally so the download/data-directory helpers
