@@ -130,6 +130,19 @@ processing). See :doc:`backwards`.
 
 **Fixes:**
 
+* Parsing no longer takes exponential time with nested brackets or parentheses
+  (a line with 20 nested ``[`` used to take minutes), and a script with very
+  deeply nested expressions (thousands of levels) is an error instead of
+  crashing NGLess with a stack overflow. Expressions may now be nested at most
+  256 levels deep. See :doc:`backwards`.
+* The version of an imported module is checked before it is used to find the
+  module (or download it). It was used as is in a path and in the download URL,
+  so an ``import`` with a version such as ``"../../x"`` could look for, or
+  download, a module outside the modules directory.
+* The value of a command-line option is no longer mistaken for a flag. For
+  example, ``ngless -e --version`` printed the version instead of running the
+  (invalid) inline script ``--version``, and an inline script or output
+  directory named like ``--download-demo`` switched to that mode.
 * Rerunning a script replaces its HTML report (``<script>.output_ngless``, or
   the ``-o``/``--html-report-directory`` directory). Previously, once the
   directory contained a report, later runs left it untouched, so it silently

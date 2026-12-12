@@ -688,6 +688,18 @@ pub fn is_known_module(name: &str) -> bool {
 /// of different modules no longer share any archive or temporary path, and a failed download never
 /// leaves a partial module behind. Other archive content outside the module directory is ignored.
 fn download_module(name: &str, version: &str) -> NgResult<PathBuf> {
+    // The version goes into the download URL: only download plain version strings (such as
+    // `1.0`), never one that would need escaping.
+    let downloadable = version
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+        && !version.starts_with('.');
+    if !downloadable {
+        return Err(NgError::script(format!(
+            "Module '{name}' version '{version}' was not found, and that is not a version that \
+             can be downloaded (a version contains only letters, digits, and '.', '_', '-' or '+')."
+        )));
+    }
     let data_dir = crate::reference::user_data_directory().ok_or_else(|| {
         NgError::new(
             NgErrorType::SystemError,
@@ -751,10 +763,31 @@ fn load_from_dir(name: &str, version: &str, dir: PathBuf) -> NgResult<ExternalMo
     Ok(module)
 }
 
+/// The module version names a directory (`Modules/<name>.ngm/<version>`), into which a known
+/// module is also downloaded: it must be a single, plain path component, so that a script cannot
+/// look for (or download) a module outside its module directory.
+fn check_version_is_path_component(name: &str, version: &str) -> NgResult<()> {
+    let valid = !version.is_empty()
+        && version != "."
+        && version != ".."
+        && !version
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control());
+    if valid {
+        Ok(())
+    } else {
+        Err(NgError::script(format!(
+            "Invalid version {version:?} for module '{name}': a module version cannot be empty, \
+             be '.' or '..', or contain '/', '\\' or control characters."
+        )))
+    }
+}
+
 /// Find and load an external module (mirrors `findLoad`). Searches the current directory, then the
 /// global and user data directories, for `Modules/<name>.ngm/<version>/module.yaml`. If the module
 /// is not found locally but is a [`known module`](KNOWN_MODULES), it is downloaded first.
 pub fn find_load(name: &str, version: &str, data_dirs: &[String]) -> NgResult<ExternalModule> {
+    check_version_is_path_component(name, version)?;
     let modpath = Path::new("Modules")
         .join(format!("{name}.ngm"))
         .join(version);
@@ -847,6 +880,35 @@ fn check_compatible(name: &str, version: &str, module: &ExternalModule) -> NgRes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_version_must_be_a_plain_path_component() {
+        // Found by fuzzing `ngless -n`: the version was joined into the module path (and the
+        // download URL) as is, so `import "example-cmd" version "../../x"` reached outside the
+        // module directory. Neither check may touch the network.
+        for v in ["", ".", "..", "../../x", "a/b", "a\\b", "1.0\nx"] {
+            let err = find_load("example-cmd", v, &[])
+                .err()
+                .expect("must be rejected");
+            assert_eq!(err.kind, NgErrorType::ScriptError);
+            assert!(
+                err.message.contains("Invalid version"),
+                "{v:?}: {}",
+                err.message
+            );
+        }
+        for v in ["1.0 beta", "1.0#x", "1.0?x", ".hidden", "[1]"] {
+            let err = find_load("example-cmd", v, &[])
+                .err()
+                .expect("must be rejected");
+            assert_eq!(err.kind, NgErrorType::ScriptError);
+            assert!(
+                err.message.contains("not a version that can be downloaded"),
+                "{v:?}: {}",
+                err.message
+            );
+        }
+    }
 
     fn load(yaml: &str) -> NgResult<ExternalModule> {
         let raw: RawModule = serde_yaml::from_str(yaml).expect("valid YAML");

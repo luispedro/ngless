@@ -45,4 +45,6 @@ memchr = "2"
 libc = "0.2"
 
 [workspace]
-# The root package is the workspace root (and, currently, its only member).
+# The root package is the workspace root (and, currently, its only member). `fuzz/` (cargo-fuzz
+# targets, nightly only) is a separate workspace.
+exclude = ["fuzz"]

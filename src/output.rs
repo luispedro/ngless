@@ -173,6 +173,13 @@ pub fn recorded_output() -> Vec<OutputRecord> {
     recorded().lock().unwrap().clone()
 }
 
+/// Forget all recorded output. The command line runs one script per process, so it never needs
+/// this; it is for callers that run many scripts in one process (the fuzz targets), where the
+/// buffer would otherwise grow without bound.
+pub fn clear_recorded_output() {
+    recorded().lock().unwrap().clear();
+}
+
 /// Emit a message at level `ot`, tagged with line number `lno` (0 means "no line number", as in
 /// Haskell where `lno > 0` gates the `Line N` suffix). Output goes to stderr. This is the single
 /// choke point mirroring Haskell's `output`.

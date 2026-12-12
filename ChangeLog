@@ -1,4 +1,20 @@
 Unreleased
+	* Expressions may be nested at most 256 levels deep (parentheses, lists,
+	function arguments, `not`, a chain of binary operators, `if`/`using`
+	blocks...); a deeper script is a parse error. Very deeply nested scripts
+	crashed NGLess with a stack overflow, and the parser took exponential time
+	on nested brackets (so, for example, 20 nested `[` would never finish).
+	Found by the new fuzz tests of the parser and validation (`fuzz/`).
+	* The version of an imported module must be a plain directory name (not
+	empty, `.` or `..`, and without `/`, `\` or control characters), and a
+	known module is only downloaded for a version made of letters, digits,
+	`.`, `_`, `-` and `+`. The version was used as is in the module's path
+	and download URL, so `import "igc" version "../../x"` reached outside
+	the module directory (even with `ngless -n`). Also found by fuzzing.
+	* The value of a command-line option is never taken for a flag: `ngless
+	-e --version` runs the inline script `--version` (an error) instead of
+	printing the version, and similarly for the other informational flags
+	(`--help`, ...) and the sub-mode flags (`--download-demo`, ...).
 	* Integers are exact 64-bit values. Arithmetic that overflows (`+`, `-`,
 	`*`, unary `-`) is a script error (release builds silently wrapped
 	around); comparisons no longer round integers through doubles, so

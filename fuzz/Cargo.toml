@@ -1,0 +1,33 @@
+[package]
+name = "ngless-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.ngless]
+path = ".."
+
+# A workspace of its own, so the fuzz crate (which needs nightly + cargo-fuzz) is not part of
+# the main build (the root Cargo.toml excludes this directory).
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "parse"
+path = "fuzz_targets/parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "validate"
+path = "fuzz_targets/validate.rs"
+test = false
+doc = false
+bench = false

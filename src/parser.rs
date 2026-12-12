@@ -5,10 +5,25 @@
 //! over the token stream that uses full backtracking with ordered choice; for any input that
 //! parses successfully it produces the same AST. Parse-error *messages* are not (yet)
 //! byte-identical to the Haskell ones.
+//!
+//! Backtracking re-parses the same tokens: `left_expression` tries a method call, an index
+//! expression and a plain base expression, all starting with the same base expression, and
+//! `indexing` tries `[a:b]` before `[a]`. Unchecked, that is exponential in the nesting depth
+//! (`x = [[[[...` with 20 brackets took minutes), so `base_expression` and `binary_expression`
+//! are memoised by position (packrat parsing). Nesting is also capped at [`MAX_NESTING`] levels:
+//! the parser and the later passes (type checking, validation, transforms, interpretation) all
+//! recurse over the expression tree, and an unbounded depth overflows the stack.
+
+use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::errors::{NgError, NgResult};
 use crate::tokens::{tokenize, PosToken, Token};
+
+/// Maximum nesting depth of an expression (parentheses, lists, function arguments, unary and
+/// chained binary operators, `if`/`using` blocks, ...). Real scripts nest a handful of levels;
+/// the cap only exists so that a pathological script is an error instead of a stack overflow.
+pub const MAX_NESTING: usize = 256;
 
 /// Binding strength of each binary operator; a higher number binds tighter. The levels mirror the
 /// usual ones (and Python's): multiplication binds tighter than addition/subtraction, which bind
@@ -103,6 +118,17 @@ pub fn parse_ngless(fname: &str, req_version: bool, input: &str) -> NgResult<Scr
     let toks = tokenize(fname, input)?;
     let cleaned = cleanup_indents(&toks);
     let mut p = Parser::new(cleaned);
+    let parsed = parse_script(&mut p, fname, req_version);
+    if let Some(line) = p.too_deep {
+        return Err(NgError::script(format!(
+            "Parsing error on '{fname}' (line {line}): expression is nested too deeply (the \
+             maximum is {MAX_NESTING} levels)"
+        )));
+    }
+    parsed
+}
+
+fn parse_script(p: &mut Parser, fname: &str, req_version: bool) -> NgResult<Script> {
     let header = if req_version {
         Some(
             p.opt(|p| p.ngless_header())
@@ -129,6 +155,16 @@ struct Parser {
     /// Indentation of the block being parsed (0 at the top level). An `else` must be at the same
     /// indentation as its `if`.
     level: usize,
+    /// Current nesting depth (see [`MAX_NESTING`]).
+    depth: usize,
+    /// Set (to the line) when [`MAX_NESTING`] is exceeded: from then on every parser fails, so the
+    /// parse unwinds and `parse_ngless` reports the nesting error.
+    too_deep: Option<usize>,
+    /// Packrat memo tables, keyed by (position, block level[, minimum precedence]); the value is
+    /// the result and the position after it. Cleared at each top-level statement, since parsing
+    /// never goes back to an earlier statement.
+    memo_base: HashMap<(usize, usize), Option<(Expression, usize)>>,
+    memo_binary: HashMap<(usize, usize, u8), Option<(Expression, usize)>>,
 }
 
 impl Parser {
@@ -137,7 +173,57 @@ impl Parser {
             toks,
             pos: 0,
             level: 0,
+            depth: 0,
+            too_deep: None,
+            memo_base: HashMap::new(),
+            memo_binary: HashMap::new(),
         }
+    }
+
+    /// Run `f` one nesting level deeper, failing once [`MAX_NESTING`] is exceeded (or was before).
+    /// `extra` is nesting that `f` builds without recursing (a chain of binary operators).
+    fn nested<T>(&mut self, extra: usize, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        if self.too_deep.is_some() {
+            return None;
+        }
+        if self.depth + extra >= MAX_NESTING {
+            self.too_deep = Some(self.cur_line());
+            return None;
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        // A failure deeper down must not be backtracked into an alternative parse.
+        if self.too_deep.is_some() {
+            return None;
+        }
+        r
+    }
+
+    /// Look up (or compute and store) a memoised parse starting at the current position. On
+    /// failure the position is restored, so callers see the same behaviour as without the memo.
+    fn memoised<K: std::hash::Hash + Eq>(
+        &mut self,
+        key: K,
+        table: fn(&mut Self) -> &mut HashMap<K, Option<(Expression, usize)>>,
+        f: impl FnOnce(&mut Self) -> Option<Expression>,
+    ) -> Option<Expression> {
+        if let Some(r) = table(self).get(&key) {
+            return r.clone().map(|(e, end)| {
+                self.pos = end;
+                e
+            });
+        }
+        let start = self.pos;
+        let r = f(self);
+        if r.is_none() {
+            self.pos = start;
+        }
+        if self.too_deep.is_none() {
+            let entry = r.clone().map(|e| (e, self.pos));
+            table(self).insert(key, entry);
+        }
+        r
     }
 
     fn at_end(&self) -> bool {
@@ -304,6 +390,8 @@ impl Parser {
             return Ok(out);
         }
         loop {
+            self.memo_base.clear();
+            self.memo_binary.clear();
             let line = self.cur_line();
             match self.opt(|p| p.expression()) {
                 Some(e) => out.push((line, e)),
@@ -314,7 +402,7 @@ impl Parser {
     }
 
     fn expression(&mut self) -> Option<Expression> {
-        let e = self.expression_inner()?;
+        let e = self.nested(0, |p| p.expression_inner())?;
         while self.eol().is_some() {}
         Some(e)
     }
@@ -346,8 +434,23 @@ impl Parser {
     ///
     /// The loop never crosses a newline, because `peek_binop` only matches operator tokens.
     fn binary_expression(&mut self, min_prec: u8) -> Option<Expression> {
+        let key = (self.pos, self.level, min_prec);
+        self.memoised(
+            key,
+            |p| &mut p.memo_binary,
+            |p| p.nested(0, |p| p.binary_expression_uncached(min_prec)),
+        )
+    }
+
+    fn binary_expression_uncached(&mut self, min_prec: u8) -> Option<Expression> {
         let mut left = self.left_expression()?;
+        // Each operator absorbed in the loop nests `left` one level deeper without recursing.
+        let mut chain = 0;
         while let Some(bop) = self.peek_binop().filter(|b| precedence(*b) >= min_prec) {
+            chain += 1;
+            if self.nested(chain, |_| Some(())).is_none() {
+                return None;
+            }
             let save = self.pos;
             self.pos += 1;
             // Left-associative: the right operand may only absorb strictly tighter operators.
@@ -378,6 +481,17 @@ impl Parser {
     }
 
     fn base_expression(&mut self) -> Option<Expression> {
+        let key = (self.pos, self.level);
+        self.memoised(
+            key,
+            |p| &mut p.memo_base,
+            // Not a nesting level of its own: every recursion back into `base_expression` passes
+            // through `binary_expression` or `expression`, which count it.
+            |p| p.base_expression_uncached(),
+        )
+    }
+
+    fn base_expression_uncached(&mut self) -> Option<Expression> {
         if let Some(e) = self.opt(|p| p.pexpression()) {
             return Some(e);
         }
@@ -1282,5 +1396,52 @@ mod tests {
                 Box::new(bop(BOp::EQ, add(lookup("a"), int(1)), lookup("b")))
             )]
         );
+    }
+
+    fn nested_too_deeply(r: NgResult<Script>) -> bool {
+        matches!(r, Err(e) if e.message.contains("nested too deeply"))
+    }
+
+    #[test]
+    fn nested_brackets_parse_in_linear_time() {
+        // Backtracking used to make this exponential (~3x per bracket: 18 took 20 seconds).
+        let src = format!("x = map{}\n", "[".repeat(60));
+        assert!(parse_ngless("test", false, &src).is_err());
+        let src = format!("x = a{}1{}\n", "[b".repeat(60), "]".repeat(60));
+        assert!(parse_ngless("test", false, &src).is_ok());
+    }
+
+    #[test]
+    fn nesting_up_to_the_limit_parses() {
+        let n = MAX_NESTING - 10;
+        let src = format!("x = {}1{}\n", "(".repeat(n), ")".repeat(n));
+        assert_eq!(
+            parse_one(&src),
+            Expression::Assignment(Variable("x".into()), Box::new(int(1)))
+        );
+        let src = format!("x = {}1{}\n", "[".repeat(n), "]".repeat(n));
+        assert!(parse_ngless("test", false, &src).is_ok());
+        let src = format!("x = 1{}\n", " + 1".repeat(n));
+        assert!(parse_ngless("test", false, &src).is_ok());
+    }
+
+    #[test]
+    fn nesting_beyond_the_limit_is_an_error() {
+        for n in [MAX_NESTING + 1, 100_000] {
+            let parens = format!("x = {}1{}\n", "(".repeat(n), ")".repeat(n));
+            let lists = format!("x = {}1{}\n", "[".repeat(n), "]".repeat(n));
+            let nots = format!("x = {}True\n", "not ".repeat(n));
+            let chain = format!("x = 1{}\n", " + 1".repeat(n));
+            let unclosed = format!("x = {}\n", "(".repeat(n));
+            for src in [parens, lists, nots, chain, unclosed] {
+                assert!(nested_too_deeply(parse_ngless("test", false, &src)));
+            }
+        }
+        let mut ifs = String::new();
+        for i in 0..MAX_NESTING + 1 {
+            ifs.push_str(&format!("{}if True:\n", " ".repeat(i)));
+        }
+        ifs.push_str(&format!("{}x = 1\n", " ".repeat(MAX_NESTING + 1)));
+        assert!(nested_too_deeply(parse_ngless("test", false, &ifs)));
     }
 }

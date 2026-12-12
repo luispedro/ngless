@@ -160,8 +160,15 @@ where
     let args: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
 
     // Informational `infoOption`s, matching the Haskell CLI (Execs/Main.hs). These short-circuit at
-    // any position, regardless of mode, so they are scanned before mode dispatch.
-    for a in &args {
+    // any position, regardless of mode, so they are scanned before mode dispatch; but only in option
+    // position, so that a value (as in `ngless -e --version`) is not taken for one.
+    let mask = cli::option_mask(&args);
+    for a in args
+        .iter()
+        .zip(&mask)
+        .filter(|(_, &opt)| opt)
+        .map(|(a, _)| a)
+    {
         match a.as_str() {
             "-V" | "--version" => {
                 println!("{}", version::version_line());

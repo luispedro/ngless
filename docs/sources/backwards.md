@@ -146,6 +146,17 @@ declare `ngless "1.6"` to run.
   not written at all, so after a rerun it still showed the previous run's
   script and statistics as if they were current. Copy a report elsewhere (or
   use a different `-o` directory) to keep it.
+- Expressions may be nested at most 256 levels deep (since NGLess 1.7). Each
+  level of parentheses, lists, function arguments, `not`, and `if`/`using`
+  blocks counts, as does each operator in a chain such as `a + b + c`; a deeper
+  script is a parse error. Before, there was no limit, but parsing took
+  exponential time in the nesting of brackets and parentheses, and thousands of
+  levels (including a long chain of `+`) crashed NGLess.
+- A module version must be a plain directory name (since NGLess 1.7): it
+  cannot be empty, `.` or `..`, or contain `/`, `\` or control characters. A
+  known module (such as `igc`) is only downloaded for a version made of
+  letters, digits, `.`, `_`, `-` and `+`. Before, the version was used as is,
+  so it could name a directory outside the modules directory.
 - `import "motus"` and `import "soap"` are rejected (use the [external mOTUs
   module](motus3.md) with `local import`).
 - The values of the `{hash}` auto-comment (and of the `parallel` module's lock

@@ -58,6 +58,13 @@ tools; CI and local runs get them via pixi:
 pixi run --environment default bash -c 'NGLESS_BIN="$PWD/target/release/ngless" ./run-tests.sh'
 ```
 
+Fuzzing (`fuzz/`, a separate cargo-fuzz crate; needs nightly and `cargo install cargo-fuzz`):
+`fuzz/run.sh parse|validate [SECONDS]`. `parse` fuzzes the tokenizer + parser; `validate` runs
+the whole `ngless -n` path in-process. Any panic, stack overflow or timeout is a bug: a bad script
+must give a script error. Crashing inputs land in `fuzz/artifacts/<target>/`; add a unit test for
+each fix. The parser memoises (packrat) and caps nesting at `parser::MAX_NESTING`, so that
+pathological input can neither take exponential time nor overflow the stack downstream.
+
 CI is `.github/workflows/build_rust.yml` (fmt check → release build → `cargo test` →
 functional suite under pixi).
 

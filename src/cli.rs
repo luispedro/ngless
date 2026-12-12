@@ -134,16 +134,91 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
 }
 
+/// Options whose value is the next argument (`--option VALUE`), in every mode. Short options are
+/// listed after [`expand_short_options`] has split them off (`-eTEXT` is `-e`, `TEXT`).
+const VALUE_OPTIONS: &[&str] = &[
+    "-e",
+    "--script",
+    "--color",
+    "--export-json",
+    "-o",
+    "--html-report-directory",
+    "-j",
+    "--jobs",
+    "--threads",
+    "-t",
+    "--temporary-directory",
+    "-v",
+    "--verbosity",
+    "--debug",
+    "--search-path",
+    "-c",
+    "--config-file",
+    "--index-path",
+    "--print-path",
+    "--install-reference-data",
+    "--download-demo",
+    "--download-url",
+    "--local-file",
+    "--output-name",
+    "--genome-url",
+    "--gtf-url",
+    "--functional-map-url",
+];
+
+/// Does `arg` (one raw argument) take the next argument as its value? True for a value option, and
+/// for a cluster of short options ending in one with no attached value (`-ne`, but not `-eTEXT`).
+fn takes_value(arg: &str) -> bool {
+    if VALUE_OPTIONS.contains(&arg) {
+        return true;
+    }
+    if arg.len() < 2 || !arg.starts_with('-') || arg.starts_with("--") {
+        return false;
+    }
+    let expanded = expand_short_options(&[arg.to_string()]);
+    let n = expanded.len();
+    // The cluster ends in a value option, unless that "option" is itself the attached value of the
+    // one before it (as in `-e-e`, the inline script `-e`).
+    VALUE_OPTIONS.contains(&expanded[n - 1].as_str())
+        && (n == 1 || !VALUE_OPTIONS.contains(&expanded[n - 2].as_str()))
+}
+
+/// Which arguments are in option position: all of them except the values of options that take one
+/// (see [`takes_value`]). The informational flags (`--version`, `--help`, ...) and the sub-mode
+/// flags (`--check-install`, `--download-demo`, ...) are recognised anywhere on the command line,
+/// but only in option position: a value, such as the inline script in `ngless -e --version`,
+/// is never taken for a flag.
+pub(crate) fn option_mask(args: &[String]) -> Vec<bool> {
+    let mut mask = vec![true; args.len()];
+    let mut i = 0;
+    while i < args.len() {
+        if takes_value(&args[i]) && i + 1 < args.len() {
+            mask[i + 1] = false;
+            i += 1;
+        }
+        i += 1;
+    }
+    mask
+}
+
+/// The position of the first argument equal to `flag` that is in option position.
+fn find_flag(args: &[String], mask: &[bool], flag: &str) -> Option<usize> {
+    (0..args.len()).find(|&i| mask[i] && args[i] == flag)
+}
+
 /// Read a required named option (`--name VALUE` or `--name=VALUE`) from the raw argument list. Used
 /// by the download sub-modes, whose options are plain `strOption`s (no `=`-vs-space distinction in
 /// optparse).
 fn named_option(args: &[String], name: &str) -> NgResult<String> {
     let prefix = format!("{name}=");
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
+    let mask = option_mask(args);
+    for (i, a) in args.iter().enumerate() {
+        if !mask[i] {
+            continue;
+        }
         if a == name {
-            return it
-                .next()
+            return args
+                .get(i + 1)
                 .cloned()
                 .ok_or_else(|| NgError::script(format!("Option {name} requires a value")));
         }
@@ -310,7 +385,9 @@ fn exec_default(opts: &RunOpts) -> i32 {
 /// `--download-demo`/`--create-reference-pack`); their presence is unambiguous, so we route on it
 /// directly rather than reproducing optparse's `<|>` backtracking. Anything else is `DefaultMode`.
 fn parse_mode(args: &[String]) -> NgResult<Mode> {
-    if let Some(pos) = args.iter().position(|a| a == "--print-path") {
+    let mask = option_mask(args);
+    let flag = |name: &str| find_flag(args, &mask, name);
+    if let Some(pos) = flag("--print-path") {
         // `--print-path` is a bare flag taking the EXEC name as the following argument (mirrors
         // `printPathArgs`'s positional `strArgument`).
         let exec = args
@@ -319,25 +396,25 @@ fn parse_mode(args: &[String]) -> NgResult<Mode> {
             .ok_or_else(|| NgError::script("--print-path requires an argument (EXEC)"))?;
         return Ok(Mode::PrintPath(exec));
     }
-    if args.iter().any(|a| a == "--check-install") {
-        let verbose = args.iter().any(|a| a == "--verbose");
+    if flag("--check-install").is_some() {
+        let verbose = flag("--verbose").is_some();
         return Ok(Mode::CheckInstall { verbose });
     }
-    if let Some(pos) = args.iter().position(|a| a == "--install-reference-data") {
+    if let Some(pos) = flag("--install-reference-data") {
         // The reference name is a positional argument (mirrors `installArgs`'s `strArgument REF`).
         let refname = args.get(pos + 1).cloned().ok_or_else(|| {
             NgError::script("--install-reference-data requires an argument (REF)")
         })?;
         return Ok(Mode::InstallReferenceData(refname));
     }
-    if args.iter().any(|a| a == "--download-file") {
+    if flag("--download-file").is_some() {
         // `--download-file` takes two named options, `--download-url` and `--local-file` (mirrors
         // `downloadFileArgs`'s two `strOption`s).
         let url = named_option(args, "--download-url")?;
         let local = named_option(args, "--local-file")?;
         return Ok(Mode::DownloadFile { url, local });
     }
-    if let Some(pos) = args.iter().position(|a| a == "--download-demo") {
+    if let Some(pos) = flag("--download-demo") {
         // The demo name is a positional argument (mirrors `downloadDemoArgs`'s `strArgument`).
         let name = args
             .get(pos + 1)
@@ -345,7 +422,7 @@ fn parse_mode(args: &[String]) -> NgResult<Mode> {
             .ok_or_else(|| NgError::script("--download-demo requires an argument (DEMO-NAME)"))?;
         return Ok(Mode::DownloadDemo(name));
     }
-    if args.iter().any(|a| a == "--create-reference-pack") {
+    if flag("--create-reference-pack").is_some() {
         // `--output-name`/`--genome-url` are required `strOption`s; `--gtf-url`/`--functional-map-url`
         // are optional (mirrors `createRefArgs`).
         let output_name = named_option(args, "--output-name")?;
@@ -1236,5 +1313,84 @@ mod tests {
         let opts = parse_args(&["-j8".to_string(), "s.ngl".to_string()]).unwrap();
         assert_eq!(opts.n_threads, 8);
         assert_eq!(opts.script.as_deref(), Some("s.ngl"));
+    }
+
+    /// `ngless --quiet -n --script=<src>`, in-process (as the `validate` fuzz target runs it).
+    fn validate_inline(src: &str) -> i32 {
+        crate::run([
+            "--quiet",
+            "--no-create-report",
+            "-n",
+            &format!("--script={src}"),
+        ])
+    }
+
+    #[test]
+    fn validate_deeply_nested_scripts_does_not_crash() {
+        // Nesting just below the parser's limit must make it through type checking and validation
+        // (which recurse over the expression tree) without overflowing the stack, even in a debug
+        // build on a test thread's small stack; beyond the limit, it is a script error.
+        let n = crate::parser::MAX_NESTING - 10;
+        for (depth, ok) in [(n, 0), (n * 40, 1)] {
+            let parens = format!("x = {}1{}\nprint(x)", "(".repeat(depth), ")".repeat(depth));
+            let lists = format!("x = {}1{}\nprint(x)", "[".repeat(depth), "]".repeat(depth));
+            let chain = format!("x = 1{}\nprint(x)", " + 1".repeat(depth));
+            let strs = format!("x = 'a'{}\nprint(x)", " + 'a'".repeat(depth));
+            let nots = format!("x = {}True", "not ".repeat(depth));
+            for src in [parens, chain, strs, nots] {
+                assert_eq!(validate_inline(&src), ok);
+            }
+            // A nested list is not a valid `print` argument either way.
+            assert_eq!(validate_inline(&lists), 1);
+        }
+    }
+
+    fn strings(argv: &[&str]) -> Vec<String> {
+        argv.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn option_mask_skips_option_values() {
+        let mask = |argv: &[&str]| option_mask(&strings(argv));
+        assert_eq!(mask(&["-e", "--version"]), vec![true, false]);
+        assert_eq!(mask(&["-ne", "--help", "-V"]), vec![true, false, true]);
+        assert_eq!(mask(&["-eprint(1)", "--version"]), vec![true, true]);
+        // `-e-e`: the inline script `-e` is attached, so the next argument is an option again.
+        assert_eq!(mask(&["-e-e", "--version"]), vec![true, true]);
+        assert_eq!(mask(&["--script=--version", "--help"]), vec![true, true]);
+        assert_eq!(
+            mask(&["-o", "-V", "s.ngl", "-V"]),
+            vec![true, false, true, true]
+        );
+        assert_eq!(
+            mask(&["--print-path", "--check-install"]),
+            vec![true, false]
+        );
+        assert_eq!(mask(&["-e"]), vec![true]);
+    }
+
+    #[test]
+    fn option_values_are_not_taken_for_flags() {
+        // The inline script used to be scanned for flags like any other argument.
+        for flag in ["--version", "-V", "--help", "--date-short"] {
+            assert_eq!(crate::run(["-n", "-q", "-e", flag]), 1, "{flag}");
+        }
+        for flag in ["--download-demo", "--check-install", "--print-path"] {
+            match parse_mode(&strings(&["-e", flag, "x"])).unwrap() {
+                Mode::Default(opts) => assert_eq!(opts.inline_script.as_deref(), Some(flag)),
+                _ => panic!("`-e {flag}` was taken for the {flag} mode"),
+            }
+        }
+        // Flags in option position still work anywhere on the command line.
+        assert_eq!(crate::run(["-e", "1", "--version-short"]), 0);
+        assert!(matches!(
+            parse_mode(&strings(&["-q", "--print-path", "bwa"])).unwrap(),
+            Mode::PrintPath(e) if e == "bwa"
+        ));
+        assert!(matches!(
+            parse_mode(&strings(&["--download-file", "--download-url", "u", "--local-file", "--x"]))
+                .unwrap(),
+            Mode::DownloadFile { url, local } if url == "u" && local == "--x"
+        ));
     }
 }
