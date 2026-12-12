@@ -125,6 +125,13 @@ include optional fields, so they are not affected.
   script's use of ``ARGV``.
 * The documentation was brought up to date with the current version
   (configuration, reference installation, tutorials, function reference).
+* A missing command-line argument (e.g., ``ARGV[2]`` when only one argument
+  was given) is now reported before the script starts running, instead of when
+  ``ARGV[2]`` is finally used (possibly after a long ``preprocess``).
+* Out-of-range list index errors now show the list and its valid indices (a
+  long list is abbreviated to its first and last elements). For ``ARGV``, the
+  error explains that ``ARGV[0]`` is the script name and how many arguments
+  were given.
 
 For the complete list, see the ``ChangeLog``.
 

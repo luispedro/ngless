@@ -1,0 +1,7 @@
+ngless "1.6"
+
+# ARGV[2] is not given on the command line (see cmdargs): the check must run before anything else.
+println("REACHED_MARKER")
+input = ARGV[1]
+println(input)
+output = ARGV[2]

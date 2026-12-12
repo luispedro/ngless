@@ -252,18 +252,120 @@ pub fn eval_unary(op: crate::ast::UOp, v: &NGLessObject) -> NgResult<NGLessObjec
     }
 }
 
+/// Lists with at most this many elements are shown in full in index error messages; longer ones
+/// show only their first [`LIST_HEAD`] and last [`LIST_TAIL`] elements.
+const LIST_SHOW_ALL: usize = 10;
+const LIST_HEAD: usize = 5;
+const LIST_TAIL: usize = 3;
+/// Longest rendering of a single list element in an error message (in characters).
+const ELEMENT_MAX_CHARS: usize = 100;
+
+/// A short, script-like rendering of a value for error messages (`'text'`, `3`, `[1, 2]`, ...).
+/// File-backed and other opaque values are shown by their type only.
+fn brief_show(v: &NGLessObject) -> String {
+    let s = match v {
+        NGLessObject::String(s) | NGLessObject::Filename(s) => format!("'{s}'"),
+        NGLessObject::Integer(i) => i.to_string(),
+        NGLessObject::Double(d) => show_double(*d),
+        NGLessObject::Bool(b) => if *b { "True" } else { "False" }.to_string(),
+        NGLessObject::Symbol(s) => format!("{{{s}}}"),
+        NGLessObject::List(elems) => brief_show_list(elems),
+        other => format!("<{}>", other.type_name()),
+    };
+    if s.chars().count() > ELEMENT_MAX_CHARS {
+        let cut: String = s.chars().take(ELEMENT_MAX_CHARS - 3).collect();
+        format!("{cut}...")
+    } else {
+        s
+    }
+}
+
+/// Render a list for an error message: in full when short, otherwise abbreviated to its first and
+/// last few elements (lists may hold thousands of elements, e.g. one per sample).
+fn brief_show_list(elems: &[NGLessObject]) -> String {
+    let parts: Vec<String> = if elems.len() <= LIST_SHOW_ALL {
+        elems.iter().map(brief_show).collect()
+    } else {
+        let omitted = elems.len() - LIST_HEAD - LIST_TAIL;
+        elems[..LIST_HEAD]
+            .iter()
+            .map(brief_show)
+            .chain(std::iter::once(format!("... ({omitted} more) ...")))
+            .chain(elems[elems.len() - LIST_TAIL..].iter().map(brief_show))
+            .collect()
+    };
+    format!("[{}]", parts.join(", "))
+}
+
+/// The error message for an out-of-range `list[ix]` (shared by the early `__check_index_access`
+/// check and by evaluation). `name` is the indexed variable (or `ARGV`), when the list is one.
+/// `prefix` is put in front of the message (e.g. the line number).
+pub fn index_error_message(
+    prefix: &str,
+    name: Option<&str>,
+    ix: i64,
+    elems: &[NGLessObject],
+) -> String {
+    let len = elems.len();
+    let what = name.unwrap_or("list");
+    let elements = if len == 1 { "element" } else { "elements" };
+    let valid = match len {
+        0 => "it is empty".to_string(),
+        1 => "the only valid index is 0".to_string(),
+        _ => format!("valid indices are 0 to {}", len - 1),
+    };
+    let mut msg = format!(
+        "{prefix}Index {ix} is out of range for {what}, which has {len} {elements} ({valid})."
+    );
+    if len > 0 {
+        msg.push_str(&format!("\n    {what} = {}", brief_show_list(elems)));
+    }
+    if name == Some("ARGV") {
+        msg.push_str(
+            "\nNote that ARGV[0] is the script name: the first command-line argument is ARGV[1].",
+        );
+        if ix >= len as i64 {
+            let needed = ix as usize;
+            let given = len.saturating_sub(1);
+            msg.push_str(&format!(
+                "\nThis script requires at least {needed} command-line argument{}, but {given} {} given.",
+                if needed == 1 { "" } else { "s" },
+                if given == 1 { "was" } else { "were" },
+            ));
+        }
+    } else if ix == len as i64 {
+        msg.push_str("\nPlease note that NGLess uses 0-based indexing.");
+    } else if ix < 0 {
+        msg.push_str("\nNegative indices are not supported.");
+    }
+    msg
+}
+
+/// The variable name of an indexed expression (`x` in `x[0]`, or `ARGV`), for error messages.
+pub fn indexed_name(e: &crate::ast::Expression) -> Option<&str> {
+    use crate::ast::{Expression, Variable};
+    match e {
+        Expression::Lookup(_, Variable(v)) | Expression::BuiltinConstant(Variable(v)) => {
+            Some(v.as_str())
+        }
+        _ => None,
+    }
+}
+
 /// Evaluate an index expression, mirroring `_evalIndex`. `indices` is the already-evaluated
-/// index (one element for `[i]`, two for `[a:b]`).
-pub fn eval_index(v: &NGLessObject, indices: &IndexValue) -> NgResult<NGLessObject> {
+/// index (one element for `[i]`, two for `[a:b]`). `name` is the indexed variable, if any (used
+/// only in error messages).
+pub fn eval_index(
+    v: &NGLessObject,
+    indices: &IndexValue,
+    name: Option<&str>,
+) -> NgResult<NGLessObject> {
     use NGLessObject::*;
     match (v, indices) {
         (List(elems), IndexValue::One(Integer(ix))) => {
             let ix = *ix;
             if ix < 0 || ix as usize >= elems.len() {
-                Err(NgError::script(format!(
-                    "Accessing element {ix} in list of size {}.",
-                    elems.len()
-                )))
+                Err(NgError::script(index_error_message("", name, ix, elems)))
             } else {
                 Ok(elems[ix as usize].clone())
             }
@@ -373,10 +475,43 @@ mod tests {
     fn index_list() {
         let l = List(vec![Integer(10), Integer(20)]);
         assert_eq!(
-            eval_index(&l, &IndexValue::One(Integer(1))).unwrap(),
+            eval_index(&l, &IndexValue::One(Integer(1)), None).unwrap(),
             Integer(20)
         );
-        assert!(eval_index(&l, &IndexValue::One(Integer(5))).is_err());
+        assert!(eval_index(&l, &IndexValue::One(Integer(5)), None).is_err());
+    }
+
+    #[test]
+    fn index_error_short_list_is_shown_in_full() {
+        let l = vec![Integer(1), Integer(2), Integer(3)];
+        let msg = index_error_message("", Some("x"), 3, &l);
+        assert!(msg.contains("Index 3 is out of range for x, which has 3 elements"));
+        assert!(msg.contains("x = [1, 2, 3]"));
+        assert!(msg.contains("0-based indexing"));
+    }
+
+    #[test]
+    fn index_error_long_list_is_abbreviated() {
+        let l: Vec<_> = (0..2000).map(Integer).collect();
+        let msg = index_error_message("", Some("x"), 5000, &l);
+        assert!(msg.contains("[0, 1, 2, 3, 4, ... (1992 more) ..., 1997, 1998, 1999]"));
+        assert!(!msg.contains("1000"));
+        assert!(!msg.contains("0-based"));
+    }
+
+    #[test]
+    fn index_error_argv_explains_missing_argument() {
+        let argv = vec![String("script.ngl".into()), String("input".into())];
+        let msg = index_error_message("", Some("ARGV"), 2, &argv);
+        assert!(msg.contains("ARGV = ['script.ngl', 'input']"));
+        assert!(msg.contains("ARGV[0] is the script name"));
+        assert!(msg.contains("requires at least 2 command-line arguments, but 1 was given"));
+    }
+
+    #[test]
+    fn index_error_empty_list() {
+        let msg = index_error_message("", None, 0, &[]);
+        assert!(msg.contains("for list, which has 0 elements (it is empty)"));
     }
 
     // Mirrors Tests.hs `case_bop_*`: integer comparison/arithmetic operators.
@@ -438,19 +573,20 @@ mod tests {
 
         // read[5:] -> "CAA"
         assert_eq!(
-            eval_index(&read(), &IndexValue::Two(Some(Integer(5)), None)).unwrap(),
+            eval_index(&read(), &IndexValue::Two(Some(Integer(5)), None), None).unwrap(),
             NGLessObject::Read(ShortRead::new("@IRIS", "CAA", vec![97, 97, 97]))
         );
         // read[:3] -> "AGT"
         assert_eq!(
-            eval_index(&read(), &IndexValue::Two(None, Some(Integer(3)))).unwrap(),
+            eval_index(&read(), &IndexValue::Two(None, Some(Integer(3))), None).unwrap(),
             NGLessObject::Read(ShortRead::new("@IRIS", "AGT", vec![97, 97, 96]))
         );
         // read[2:5] -> "TAC"
         assert_eq!(
             eval_index(
                 &read(),
-                &IndexValue::Two(Some(Integer(2)), Some(Integer(5)))
+                &IndexValue::Two(Some(Integer(2)), Some(Integer(5))),
+                None
             )
             .unwrap(),
             NGLessObject::Read(ShortRead::new("@IRIS", "TAC", vec![96, 97, 97]))

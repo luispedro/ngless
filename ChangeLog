@@ -4,6 +4,11 @@ Unreleased
 	ignored. `map()` cites only the mapper it uses (with `mapper='minimap2'`,
 	the BWA paper is no longer cited). The citations are also recorded in the
 	HTML report (a "Citations" panel and a `citations.txt` file).
+	* `ARGV[<constant>]` is checked before the script starts running, so a
+	missing command-line argument is reported upfront (previously, the script ran
+	until the access, e.g., after a full `preprocess`). Out-of-range list index
+	errors now give the line, the list (abbreviated when longer than 10 elements)
+	and the valid indices; for `ARGV`, how many arguments were given.
 	* `count()` with a `functional_map` normalizes by gene length per gene, as
 	MOCAT does: a feature's `{normed}` value is the sum over its genes of
 	count/length (each read counts 1/length of its gene towards the gene's

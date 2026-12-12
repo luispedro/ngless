@@ -397,15 +397,16 @@ fn execute_check_index_access(
         Some(NGLessObject::Integer(i)) => *i,
         _ => 0,
     };
-    let len = vs.len() as i64;
-    if index1 >= len {
-        let hint = if index1 == len {
-            "\nPlease note that NGLess uses 0-based indexing."
-        } else {
-            ""
-        };
-        return Err(NgError::script(format!(
-            "Index access on line {lno} is invalid.\n Accessing element with index {index1} but list only has {len} elements.{hint}"
+    let name = match lookup_arg(args, "array_name") {
+        Some(NGLessObject::String(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    if index1 < 0 || index1 >= vs.len() as i64 {
+        return Err(NgError::script(crate::values::index_error_message(
+            &format!("Index access on line {lno} is invalid.\n"),
+            name,
+            index1,
+            vs,
         )));
     }
     Ok(NGLessObject::Void)
@@ -1011,7 +1012,17 @@ impl Interpreter {
             Expression::IndexExpression(expr, ix) => {
                 let v = self.eval(expr, overlay)?;
                 let indices = self.interpret_index(ix, overlay)?;
-                eval_index(&v, &indices)
+                eval_index(&v, &indices, crate::values::indexed_name(expr)).map_err(|e| {
+                    if let (NGLessObject::List(_), IndexValue::One(_)) = (&v, &indices) {
+                        let lno = self.cur_lno.load(Ordering::Relaxed);
+                        NgError::script(format!(
+                            "Index access on line {lno} is invalid.\n{}",
+                            e.message
+                        ))
+                    } else {
+                        e
+                    }
+                })
             }
             Expression::ListExpression(es) => {
                 let mut out = Vec::with_capacity(es.len());

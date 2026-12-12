@@ -330,7 +330,9 @@ type CheckFn<'a> = dyn Fn(usize, &Expression) -> Option<(Vec<Variable>, Expressi
 /// variable, inject a `__check_index_access(array, original_lno=N, index1=ix)` call floated up to
 /// just after `array`'s assignment, so an out-of-bounds constant index fails *early* (right after
 /// the array is bound) with `Index access on line N is invalid.` rather than only when the index is
-/// finally evaluated. A builtin transform, run after `add_output_hash`, so the injected checks do
+/// finally evaluated. `ARGV[<constInt>]` is checked too: `ARGV` is not a variable, so its check
+/// floats to the top of the script (or of the enclosing `if` branch) and a missing command-line
+/// argument is reported before any work is done. A builtin transform, run after `add_output_hash`, so the injected checks do
 /// not affect `{hash}`/`{script}` content hashes.
 pub fn add_index_checks(body: Vec<(usize, Expression)>) -> Vec<(usize, Expression)> {
     generic_check_upfloat(&index_checks_of, body)
@@ -339,39 +341,60 @@ pub fn add_index_checks(body: Vec<(usize, Expression)>) -> Vec<(usize, Expressio
 /// `addIndexChecks'`: collect every `IndexExpression(Lookup v, IndexOne(ConstInt))` in the statement
 /// and, if any, return the referenced variables plus the sequence of `__check_index_access` calls.
 fn index_checks_of(lno: usize, e: &Expression) -> Option<(Vec<Variable>, Expression)> {
-    let mut found: Vec<(Variable, i64)> = Vec::new();
+    let mut found: Vec<(Expression, i64)> = Vec::new();
     recursive_collect(e, &mut |sub| {
         if let Expression::IndexExpression(inner, Index::One(ix)) = sub {
-            if let (Expression::Lookup(_, v), Expression::ConstInt(ix1)) =
-                (inner.as_ref(), ix.as_ref())
-            {
-                found.push((v.clone(), *ix1));
+            if let Expression::ConstInt(ix1) = ix.as_ref() {
+                match inner.as_ref() {
+                    Expression::Lookup(_, _) => found.push((inner.as_ref().clone(), *ix1)),
+                    Expression::BuiltinConstant(Variable(c)) if c == "ARGV" => {
+                        found.push((inner.as_ref().clone(), *ix1))
+                    }
+                    _ => {}
+                }
             }
         }
     });
     if found.is_empty() {
         return None;
     }
-    let vars = found.iter().map(|(v, _)| v.clone()).collect();
+    // `ARGV` is not a variable: a check on it depends on nothing, so it floats to the top of the
+    // script and a missing command-line argument is reported before any work is done.
+    let vars = found
+        .iter()
+        .filter_map(|(e, _)| match e {
+            Expression::Lookup(_, v) => Some(v.clone()),
+            _ => None,
+        })
+        .collect();
     let checks = found
         .into_iter()
-        .map(|(v, ix1)| index_check_expr(&v, ix1, lno))
+        .map(|(arr, ix1)| index_check_expr(arr, ix1, lno))
         .collect();
     Some((vars, as_sequence(checks)))
 }
 
-/// Build a `__check_index_access(Lookup v, original_lno=lno, index1=ix1)` call (mirrors
-/// `indexCheckExpr`).
-fn index_check_expr(arr: &Variable, ix1: i64, lno: usize) -> Expression {
+/// Build a `__check_index_access(arr, original_lno=lno, index1=ix1, array_name=<name>)` call
+/// (mirrors `indexCheckExpr`; `array_name` is only used for the error message). `arr` is a
+/// variable `Lookup` or the `ARGV` builtin constant.
+fn index_check_expr(arr: Expression, ix1: i64, lno: usize) -> Expression {
+    let name = match &arr {
+        Expression::Lookup(_, Variable(v)) | Expression::BuiltinConstant(Variable(v)) => v.clone(),
+        _ => unreachable!("index checks are only built for variables and ARGV"),
+    };
     Expression::FunctionCall(
         FuncName("__check_index_access".to_string()),
-        Box::new(Expression::Lookup(None, arr.clone())),
+        Box::new(arr),
         vec![
             (
                 Variable("original_lno".to_string()),
                 Expression::ConstInt(lno as i64),
             ),
             (Variable("index1".to_string()), Expression::ConstInt(ix1)),
+            (
+                Variable("array_name".to_string()),
+                Expression::ConstStr(name),
+            ),
         ],
         None,
     )
@@ -1962,7 +1985,8 @@ mod tests {
         if let Expression::FunctionCall(FuncName(f), arg, kwargs, _) = e {
             if f == "__check_index_access" {
                 let var = match arg.as_ref() {
-                    Expression::Lookup(_, Variable(v)) => v.clone(),
+                    Expression::Lookup(_, Variable(v))
+                    | Expression::BuiltinConstant(Variable(v)) => v.clone(),
                     _ => return None,
                 };
                 let ix = kwargs
@@ -2089,5 +2113,23 @@ mod tests {
         } else {
             panic!("expected a Condition");
         }
+    }
+
+    #[test]
+    fn add_index_checks_argv_floats_to_top() {
+        // `ARGV[2]` used late in the script is checked before anything else runs.
+        let argv2 = Expression::IndexExpression(
+            Box::new(Expression::BuiltinConstant(Variable("ARGV".to_string()))),
+            Index::One(Box::new(Expression::ConstInt(2))),
+        );
+        let body = vec![
+            (1, assign("x", call("fastq", lookup("a"), vec![]))),
+            (2, assign("y", call("preprocess", lookup("x"), vec![]))),
+            (3, call("write", lookup("y"), vec![("ofile", argv2)])),
+        ];
+        let out = add_index_checks(body);
+        assert_eq!(out.len(), 4);
+        assert_eq!(is_index_check(&out[0].1), Some(("ARGV".to_string(), 2)));
+        assert_eq!(out[0].0, 3);
     }
 }
