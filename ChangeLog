@@ -43,6 +43,9 @@ Unreleased
 	it (SIGKILL often means it ran out of memory), instead of `Some(1)`.
 	* A script that is not valid UTF-8 is a script error giving the line
 	(and noting a gzipped file); a leading byte-order mark is ignored.
+	* An unexpected character gets a hint where there is an obvious cause:
+	`/` (there is no division; `</>` joins paths), `%`, `!` (use `not`),
+	`&`, and typographic quotes.
 	* Fatal error messages are only coloured when colour is enabled
 	(`--color`, `NO_COLOR`, or stderr is a terminal); before, they always
 	included the escape codes.

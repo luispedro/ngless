@@ -190,10 +190,19 @@ fn next_token(lex: &mut Lexer) -> NgResult<Token> {
     if let Some(t) = eol(lex) {
         return Ok(t);
     }
-    Err(lex.err(format!(
-        "unexpected character {:?}",
-        lex.peek().unwrap_or('\0')
-    )))
+    let c = lex.peek().unwrap_or('\0');
+    let hint = match c {
+        '/' => " (NGLess has no division operator; to join paths, use `</>`)",
+        '%' => " (NGLess has no remainder operator)",
+        '!' => " (to negate a condition, use `not`)",
+        '&' => " (NGLess has no `and` operator: nest the `if` statements instead)",
+        '\u{feff}' => " (a byte-order mark in the middle of the script)",
+        '\u{201c}' | '\u{201d}' | '\u{2018}' | '\u{2019}' => {
+            " (a typographic quote: use the plain ASCII quotes ' or \")"
+        }
+        _ => "",
+    };
+    Err(lex.err(format!("unexpected character {c:?}{hint}")))
 }
 
 /// `#...` / `//...` single-line comments return a NewLine token; `/* ... */` returns
@@ -508,6 +517,18 @@ fn real_eol(lex: &mut Lexer) -> Option<Token> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unexpected_characters_get_hints() {
+        let e = super::tokenize("t.ngl", "x = 10 / 2\n")
+            .unwrap_err()
+            .message;
+        assert!(e.contains("no division operator"), "{e}");
+        let e = super::tokenize("t.ngl", "x = \u{201c}a\u{201d}\n")
+            .unwrap_err()
+            .message;
+        assert!(e.contains("typographic quote"), "{e}");
+    }
+
     #[test]
     fn unterminated_string_points_at_the_runaway_string() {
         let e = super::tokenize("t.ngl", "x = \"a\ny = \"b\"\n")
