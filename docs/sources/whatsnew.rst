@@ -33,6 +33,11 @@ stream it instead.
   133 to about 75 seconds. Files are about 0.06% larger. The output is still a
   standard gzip file with the same content, and the bytes do not depend on the
   number of threads.
+* When the result of ``preprocess`` is only written out (by a single later
+  ``write``), ``preprocess`` now writes its temporary files already compressed
+  in the output's format (for example, gzip for ``.fq.gz``), and ``write`` just
+  moves them into place. Previously, they were compressed with zstd, then
+  decompressed and recompressed by ``write``. The output files are the same.
 * ``map`` is faster: the reads are sent to the mapper in large buffered writes
   (previously, one system call per line). On 2 million read pairs with ``-j8``,
   bwa went from 93 to 86 seconds and minimap2 from 38 to 33 seconds.

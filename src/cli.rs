@@ -1040,6 +1040,11 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
     // `__can_move=True`, so the interpreter may move (rename) the backing temp file to the output
     // instead of copying it. First of the builtin transforms, before `addFileChecks`.
     crate::transform::write_to_move(&mut typed.body);
+    // `preprocessFinalOutput`: when a preprocess result is only used by a movable `write()`, pass
+    // the write's `ofile` to the preprocess so its temporary outputs are already compressed in the
+    // final format and the write can move them instead of recompressing. Needs `__can_move`, so
+    // it runs right after `writeToMove`. Output-neutral.
+    crate::transform::preprocess_final_output(&mut typed.body);
     // `qcInPreprocess`: when a loaded read set is first used by a `preprocess`, defer its QC into
     // that preprocess (`__perform_qc=False` on the loader, `__input_qc=True` on the preprocess), so
     // the per-input-file QC statistics are computed once. A builtin transform, run after

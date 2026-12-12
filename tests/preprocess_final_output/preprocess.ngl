@@ -1,0 +1,9 @@
+ngless '1.6'
+# The preprocess result is only used by a movable write, so preprocess gets the write's ofile as
+# `__final_output_name` and writes gzip temporaries that the write renames into place.
+input = paired('sample.fq', 'sample2.fq', singles='singles.fq')
+preproc = preprocess(input) using |read|:
+   read = read[3:]
+   if len(read) < 10:
+       discard
+write(preproc, ofile='output.fq.gz')

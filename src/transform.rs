@@ -986,6 +986,115 @@ fn add_move(dead: &[Variable], expr: &mut Expression) {
     });
 }
 
+/// When the result of `x = preprocess(...)` is used exactly once afterwards, by a top-level
+/// `write(x, ofile=E)` that may move its input (`__can_move=True`, see [`write_to_move`]), inject
+/// `__final_output_name=E` into the preprocess call. The interpreter uses that name only to pick
+/// the compression of preprocess's temporary outputs (they stay in the temp directory), so that the
+/// write can rename them instead of recompressing (e.g. zstd -> gzip).
+///
+/// This is purely an optimisation and never changes the output: preprocess ignores a name it cannot
+/// evaluate, and the write still checks at run time that the formats match, recompressing if not.
+/// The conditions here only make it likely to pay off: a value with other consumers keeps the
+/// fast zstd intermediate, and `E` must be side-effect free (it is evaluated twice) and must not
+/// depend on variables reassigned between the preprocess and the write.
+pub fn preprocess_final_output(body: &mut [(usize, Expression)]) {
+    for i in 0..body.len() {
+        let Expression::Assignment(x, rhs) = &body[i].1 else {
+            continue;
+        };
+        if !matches!(rhs.as_ref(), Expression::FunctionCall(FuncName(f), _, _, _) if f == "preprocess")
+        {
+            continue;
+        }
+        let x = x.clone();
+        let mut uses = (i + 1..body.len()).filter(|&j| is_var_used1(&x, &body[j].1));
+        let (Some(j), None) = (uses.next(), uses.next()) else {
+            continue;
+        };
+        let Some(ofile) = movable_write_ofile(&x, &body[j].1) else {
+            continue;
+        };
+        if !is_pure_name_expr(&ofile) {
+            continue;
+        }
+        let deps = lookup_vars(&ofile);
+        if body[i + 1..j]
+            .iter()
+            .any(|(_, e)| deps.iter().any(|v| assigns_var(v, e)))
+        {
+            continue;
+        }
+        if let Expression::Assignment(_, rhs) = &mut body[i].1 {
+            if let Expression::FunctionCall(_, _, args, _) = rhs.as_mut() {
+                args.push((Variable("__final_output_name".to_string()), ofile));
+            }
+        }
+    }
+}
+
+/// If `e` is `write(Lookup x, ofile=E, ...)` marked `__can_move=True`, without `format_flags` (an
+/// interleaved write is never a move), and `x` appears nowhere else in it, the `ofile` expression.
+fn movable_write_ofile(x: &Variable, e: &Expression) -> Option<Expression> {
+    let Expression::FunctionCall(FuncName(f), arg, args, None) = e else {
+        return None;
+    };
+    if f != "write" || !matches!(arg.as_ref(), Expression::Lookup(_, v) if v == x) {
+        return None;
+    }
+    let kw = |k: &str| args.iter().find(|(Variable(n), _)| n == k).map(|(_, v)| v);
+    if !matches!(kw("__can_move"), Some(Expression::ConstBool(true)))
+        || kw("format_flags").is_some()
+        || args.iter().any(|(_, v)| is_var_used1(x, v))
+    {
+        return None;
+    }
+    kw("ofile").cloned()
+}
+
+/// Whether `e` is built only from constants, variable lookups, operators and indexing, so that
+/// evaluating it has no side effects.
+fn is_pure_name_expr(e: &Expression) -> bool {
+    match e {
+        Expression::ConstStr(_)
+        | Expression::ConstInt(_)
+        | Expression::Lookup(_, _)
+        | Expression::BuiltinConstant(_) => true,
+        Expression::UnaryOp(_, a) => is_pure_name_expr(a),
+        Expression::BinaryOp(_, a, b) => is_pure_name_expr(a) && is_pure_name_expr(b),
+        Expression::IndexExpression(a, Index::One(ix)) => {
+            is_pure_name_expr(a) && is_pure_name_expr(ix)
+        }
+        Expression::IndexExpression(a, Index::Two(lo, hi)) => {
+            is_pure_name_expr(a)
+                && lo.as_deref().map_or(true, is_pure_name_expr)
+                && hi.as_deref().map_or(true, is_pure_name_expr)
+        }
+        _ => false,
+    }
+}
+
+/// The variables looked up anywhere in `e`.
+fn lookup_vars(e: &Expression) -> Vec<Variable> {
+    let mut out = Vec::new();
+    recursive_collect(e, &mut |sub| {
+        if let Expression::Lookup(_, v) = sub {
+            out.push(v.clone());
+        }
+    });
+    out
+}
+
+/// Whether `e` assigns to `v` anywhere.
+fn assigns_var(v: &Variable, e: &Expression) -> bool {
+    let mut found = false;
+    recursive_collect(e, &mut |sub| {
+        if matches!(sub, Expression::Assignment(v2, _) if v2 == v) {
+            found = true;
+        }
+    });
+    found
+}
+
 /// Apply `f` to `e` and every sub-expression, children first (mirrors `recursiveTransform`). The
 /// traversal mirrors [`recursive_collect`] but over `&mut`.
 fn recursive_transform_mut(e: &mut Expression, f: &mut dyn FnMut(&mut Expression)) {
@@ -1795,6 +1904,85 @@ mod tests {
         ];
         write_to_move(&mut body);
         assert!(has_can_move(&body[1].1));
+    }
+
+    /// The `__final_output_name` injected into the `x = preprocess(...)` statement `e`, if any.
+    fn final_output_name(e: &Expression) -> Option<&Expression> {
+        let Expression::Assignment(_, rhs) = e else {
+            return None;
+        };
+        let Expression::FunctionCall(_, _, kwargs, _) = rhs.as_ref() else {
+            return None;
+        };
+        kwargs
+            .iter()
+            .find(|(Variable(k), _)| k == "__final_output_name")
+            .map(|(_, v)| v)
+    }
+
+    fn argv(i: i64) -> Expression {
+        Expression::IndexExpression(
+            Box::new(Expression::BuiltinConstant(Variable("ARGV".to_string()))),
+            Index::One(Box::new(Expression::ConstInt(i))),
+        )
+    }
+
+    /// `x = preprocess(input)` followed by `rest`, after `write_to_move` + `preprocess_final_output`.
+    fn run_final_output(rest: Vec<Expression>) -> Vec<(usize, Expression)> {
+        let mut body = vec![(1, assign("x", call("preprocess", lookup("input"), vec![])))];
+        body.extend(rest.into_iter().enumerate().map(|(i, e)| (i + 2, e)));
+        write_to_move(&mut body);
+        preprocess_final_output(&mut body);
+        body
+    }
+
+    #[test]
+    fn preprocess_final_output_passes_ofile_of_movable_write() {
+        let body = run_final_output(vec![call("write", lookup("x"), vec![("ofile", argv(2))])]);
+        assert_eq!(final_output_name(&body[0].1), Some(&argv(2)));
+    }
+
+    #[test]
+    fn preprocess_final_output_skips_other_uses() {
+        // A second use of x (so the first write is not a move, and x is read again).
+        let body = run_final_output(vec![
+            call("write", lookup("x"), vec![("ofile", argv(2))]),
+            call("write", lookup("x"), vec![("ofile", argv(3))]),
+        ]);
+        assert_eq!(final_output_name(&body[0].1), None);
+        // The only use is not a write.
+        let body = run_final_output(vec![call("map", lookup("x"), vec![])]);
+        assert_eq!(final_output_name(&body[0].1), None);
+        // Interleaved output is a stream, never a move.
+        let body = run_final_output(vec![call(
+            "write",
+            lookup("x"),
+            vec![
+                ("ofile", argv(2)),
+                (
+                    "format_flags",
+                    Expression::ConstSymbol("interleaved".to_string()),
+                ),
+            ],
+        )]);
+        assert_eq!(final_output_name(&body[0].1), None);
+    }
+
+    #[test]
+    fn preprocess_final_output_skips_impure_or_reassigned_names() {
+        // The name calls a function: evaluating it early could have side effects.
+        let body = run_final_output(vec![call(
+            "write",
+            lookup("x"),
+            vec![("ofile", call("f", lookup("o"), vec![]))],
+        )]);
+        assert_eq!(final_output_name(&body[0].1), None);
+        // The name depends on a variable reassigned between preprocess and write.
+        let body = run_final_output(vec![
+            assign("o", Expression::ConstStr("out.fq.gz".to_string())),
+            call("write", lookup("x"), vec![("ofile", lookup("o"))]),
+        ]);
+        assert_eq!(final_output_name(&body[0].1), None);
     }
 
     #[test]

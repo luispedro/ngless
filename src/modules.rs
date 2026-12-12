@@ -737,6 +737,7 @@ mod builders {
         vec![
             arg("keep_singles", false, Bool, vec![]),
             arg("__qc_input", false, Bool, vec![]),
+            arg("__final_output_name", false, String, vec![]),
         ]
     }
 

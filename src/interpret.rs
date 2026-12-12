@@ -1116,7 +1116,24 @@ impl Interpreter {
                         },
                         None => true,
                     };
-                    self.execute_preprocess(&readset, b, input_qc, keep_singles)
+                    // `__final_output_name` (set by `preprocessFinalOutput`): where a later
+                    // `write()` will move the result, used only to pick the temporaries'
+                    // compression. Evaluated tolerantly: anything but a string (or an evaluation
+                    // error) just falls back to zstd temporaries.
+                    let final_ofile = args
+                        .iter()
+                        .find(|(Variable(k), _)| k == "__final_output_name")
+                        .and_then(|(_, e)| match self.interpret_expr(e) {
+                            Ok(NGLessObject::String(s)) => Some(s),
+                            _ => None,
+                        });
+                    self.execute_preprocess(
+                        &readset,
+                        b,
+                        input_qc,
+                        keep_singles,
+                        final_ofile.as_deref(),
+                    )
                 }
                 None => Err(NgError::script("preprocess requires a block")),
             };
@@ -3456,6 +3473,7 @@ impl Interpreter {
         block: &Block,
         input_qc: bool,
         keep_singles: bool,
+        final_ofile: Option<&str>,
     ) -> NgResult<NGLessObject> {
         let (name, rs) = match readset {
             NGLessObject::ReadSet { name, readset } => (name.clone(), readset.clone()),
@@ -3485,9 +3503,13 @@ impl Interpreter {
         // allocated up front in slot order; the `.fq.zst` extension makes `StreamWriter` compress
         // them with zstd on a background thread (mirroring Haskell's `preprocessed.*.fq.zst`). The
         // downstream mapper input (`write_interleaved`) decompresses transparently via `open_read`.
-        let p1path = self.new_temp_path("preprocessed.1.", "fq.zst")?;
-        let p2path = self.new_temp_path("preprocessed.2.", "fq.zst")?;
-        let spath = self.new_temp_path("preprocessed.singles.", "fq.zst")?;
+        // When the result is only going to be moved to `final_ofile` (`__final_output_name`), the
+        // temporaries use that file's compression instead, so the write is a rename rather than a
+        // recompression (the write itself checks the formats match, so this is only a hint).
+        let ext = preprocess_temp_ext(final_ofile, self.subsample);
+        let p1path = self.new_temp_path("preprocessed.1.", ext)?;
+        let p2path = self.new_temp_path("preprocessed.2.", ext)?;
+        let spath = self.new_temp_path("preprocessed.singles.", ext)?;
         let mut w1 =
             crate::compression::StreamWriter::create_intermediate(&p1path.to_string_lossy())?;
         let mut w2 =
@@ -4844,6 +4866,23 @@ fn run_subprocess(bin: &str, args: &[String], label: &str) -> NgResult<()> {
 /// Format one SAM record as a 4-line FASTQ record (mirrors `asFQ1`).
 fn as_fq1(l: &SamLine) -> String {
     format!("@{}\n{}\n+\n{}\n", l.qname, l.seq, l.qual)
+}
+
+/// The extension for preprocess's temporary outputs: zstd by default, or the compression of
+/// `final_ofile`, the file a later `write()` will move them to (see `__final_output_name`). Under
+/// `--subsample` a single-end write appends `.subsampled` to the name, so the hint is not used.
+fn preprocess_temp_ext(final_ofile: Option<&str>, subsample: bool) -> &'static str {
+    use crate::compression::{detect, Compress};
+    match final_ofile {
+        Some(o) if !subsample && o != "/dev/stdout" => match detect(o) {
+            Compress::None => "fq",
+            Compress::Gzip => "fq.gz",
+            Compress::Bzip2 => "fq.bz2",
+            Compress::Xz => "fq.xz",
+            Compress::Zstd => "fq.zst",
+        },
+        _ => "fq.zst",
+    }
 }
 
 /// `write(rs, ofile=...)`: write the read set's current file(s) to `ofile` (mirrors

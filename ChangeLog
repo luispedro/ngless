@@ -23,6 +23,11 @@ Unreleased
 	length of all the feature's genes (including those with no reads) and
 	`dist1` weighted multi-mappers by raw counts. Normalizing now fails if a
 	gene with reads has no @SQ length. GFF and seqname counts are unchanged.
+	* When the result of `preprocess` is only written out (a single later
+	`write()` that can move it), `preprocess` now compresses its temporary files
+	in the format of the output (e.g. gzip for `.fq.gz`) and the write renames
+	them into place. Previously, it wrote zstd temporaries that the write then
+	decompressed and recompressed. The output bytes are unchanged.
 	* gzip output (`.gz`) is compressed with multiple threads (`-j`), in 4 MB
 	blocks joined into one standard gzip stream. On a paired-end `preprocess` with
 	`-j8`, the run went from 133s to 70-79s; files are 0.06% larger and peak
