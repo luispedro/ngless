@@ -124,6 +124,14 @@ processing). See :doc:`backwards`.
   ``input = preprocess(input) ...``) now moves the temporary files into place
   instead of copying them.
 
+**Removed:** the experimental ``--export-cwl`` option was removed. The CWL tool
+descriptions it generated were incomplete (inputs could be missing) and did not
+follow the CWL specification, so they could not be used in a CWL workflow. If
+you are interested in exporting NGLess scripts to CWL, please email us at
+ngless@googlegroups.com. The :doc:`command line wrappers
+<command-line-wrappers>` still come with CWL tool descriptions. See
+:doc:`backwards`.
+
 Version 1.6.2
 -------------
 

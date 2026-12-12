@@ -117,7 +117,7 @@ src/
   progress.rs           — single-line terminal progress bar with ETA
   report.rs             — HTML run report generation
   report/template.html  — the self-contained report template
-  export.rs             — --export-json / --export-cwl
+  export.rs             — --export-json
 ```
 
 Note that the `.ngl` `parallel` module itself (`lock1`, `run_for_all`, `collect`) is implemented

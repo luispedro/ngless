@@ -508,7 +508,7 @@ Key options:
 - `-p`, `--print-last` — print the last value computed
 - `--strict-threads` / `--no-strict-threads`
 - `--print-path EXEC` — print the resolved path of an external tool
-- `--export-json=FILE`, `--export-cwl=FILE` — require `--experimental-features`
+- `--export-json=FILE` — requires `--experimental-features` (`--export-cwl` was removed)
 
 **HTML run report**: by default a run writes `<script>.output_ngless/` (or the `-o` directory) containing a
 single self-contained `index.html` (no network requests, works offline), plus `script.ngl`, `fq.tsv`, and

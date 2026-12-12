@@ -156,9 +156,8 @@ so even peak usage stays within the limit.
 | `--no-header` | Do not print the run header |
 | `--color auto\|no\|force\|yes` | Color output |
 | `--debug MODE` | Debug output (`ast` dumps the transformed AST) |
-| `--experimental-features` | Required by `--export-json` / `--export-cwl` |
+| `--experimental-features` | Required by `--export-json` |
 | `--export-json FILE` | Export the script as JSON |
-| `--export-cwl FILE` | Generate a CWL wrapper for the script |
 
 Long options also accept the `--opt=value` form. Short options bundle and may be joined to their
 value: `-nq`, `-j4`, `-nj4`, `-vfull`, `-eprint(1)`, `-pe '...'`.

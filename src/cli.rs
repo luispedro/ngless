@@ -63,10 +63,8 @@ struct RunOpts {
     /// `--experimental-features`: gate for the export modes (mirrors `experimentalFeatures`; its
     /// *only* effect in Haskell). Parsed here; consumed by Phase 3.
     experimental_features: bool,
-    /// `--export-json FILE`/`--export-cwl FILE`: serialise the transformed script (mirrors
-    /// `exportJSON`/`exportCWL`). Parsed here; implemented in Phase 3.
+    /// `--export-json FILE`: serialise the original and transformed script (mirrors `exportJSON`).
     export_json: Option<String>,
-    export_cwl: Option<String>,
     /// `--create-report`/`--no-create-report`: whether to write the HTML report directory (mirrors
     /// the `createReportDirectory` triSwitch). `None` falls through to the config value.
     create_report: Option<bool>,
@@ -478,12 +476,13 @@ fn parse_args(args: &[String]) -> NgResult<RunOpts> {
             other if other.starts_with("--export-json=") => {
                 opts.export_json = Some(other["--export-json=".len()..].to_string());
             }
-            "--export-cwl" => {
-                i += 1;
-                opts.export_cwl = Some(arg_value(args, i, a)?);
-            }
-            other if other.starts_with("--export-cwl=") => {
-                opts.export_cwl = Some(other["--export-cwl=".len()..].to_string());
+            other if other == "--export-cwl" || other.starts_with("--export-cwl=") => {
+                return Err(NgError::script(
+                    "--export-cwl has been removed: the CWL tool descriptions it generated were \
+                     incomplete and did not follow the CWL specification.\n\
+                     If you are interested in exporting NGLess scripts to CWL, please email us at \
+                     ngless@googlegroups.com",
+                ));
             }
             "-o" | "--html-report-directory" => {
                 i += 1;
@@ -731,12 +730,6 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
         if opts.export_json.is_some() {
             return Err(NgError::script(
                 "The use of --export-json requires the --experimental-features flag\n\
-                 This feature may change at any time.\n",
-            ));
-        }
-        if opts.export_cwl.is_some() {
-            return Err(NgError::script(
-                "The use of --export-cwl requires the --experimental-features flag\n\
                  This feature may change at any time.\n",
             ));
         }
@@ -1003,10 +996,10 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
         crate::citations::print_header(&citations);
     }
 
-    // Capture the validated, pre-transform script: the export modes serialise it as the "original"
-    // script (mirrors `writeScriptJSON jsoname sc transformed`/`writeCWL sc ...`, where `sc` is the
-    // validated — not transformed — script).
-    let original_script = if opts.export_json.is_some() || opts.export_cwl.is_some() {
+    // Capture the validated, pre-transform script: `--export-json` serialises it as the "original"
+    // script (mirrors `writeScriptJSON jsoname sc transformed`, where `sc` is the validated — not
+    // transformed — script).
+    let original_script = if opts.export_json.is_some() {
         Some(typed.clone())
     } else {
         None
@@ -1077,17 +1070,12 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
     // not affect hashes.
     typed.body = crate::transform::add_counts_check(std::mem::take(&mut typed.body));
 
-    // Export modes (gated on `--experimental-features`, checked above): serialise the script and
-    // exit before interpretation, mirroring the `whenJust (exportJSON ...) $ ... exitSuccess` /
-    // `whenJust (exportCWL ...) $ ... exitSuccess` block in `modeExec DefaultMode`. JSON gets both
-    // the original (validated) and transformed scripts; CWL uses only the original.
+    // Export mode (gated on `--experimental-features`, checked above): serialise the script and
+    // exit before interpretation, mirroring the `whenJust (exportJSON ...) $ ... exitSuccess` block
+    // in `modeExec DefaultMode`. It gets both the original (validated) and transformed scripts.
     if let Some(original) = &original_script {
         if let Some(jsoname) = &opts.export_json {
             crate::export::write_script_json(jsoname, original, &typed)?;
-            return Ok(0);
-        }
-        if let Some(cwlname) = &opts.export_cwl {
-            crate::export::write_cwl(original, &fname, cwlname)?;
             return Ok(0);
         }
     }
@@ -1227,6 +1215,20 @@ mod tests {
         assert_eq!(expand(&["-x"]), vec!["-x"]);
         // Known flag then unknown: the unknown remainder is left as one token to be rejected.
         assert_eq!(expand(&["-nx"]), vec!["-n", "-x"]);
+    }
+
+    #[test]
+    fn export_cwl_is_rejected_as_removed() {
+        for args in [
+            vec!["--export-cwl", "t.cwl", "s.ngl"],
+            vec!["--export-cwl=t.cwl", "s.ngl"],
+        ] {
+            let args: Vec<String> = args.into_iter().map(String::from).collect();
+            let err = parse_args(&args)
+                .err()
+                .expect("--export-cwl must be rejected");
+            assert!(format!("{err:?}").contains("--export-cwl has been removed"));
+        }
     }
 
     #[test]

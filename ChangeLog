@@ -1,4 +1,8 @@
 Unreleased
+	* Removed the experimental `--export-cwl` option: the CWL tool
+	descriptions it generated were incomplete (inputs could be missing) and
+	did not follow the CWL specification. Using it is now an error that asks
+	users interested in CWL export to contact us.
 	* An `else` binds to the `if` at the same indentation, as in Python.
 	Previously, after a nested `if`, it was attached to the innermost `if`, and
 	an `if`/`else` nested inside another block failed to parse.

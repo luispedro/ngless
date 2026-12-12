@@ -1,10 +1,9 @@
-//! Script export modes, mirroring `NGLess/JSONScript.hs` (`--export-json`) and `NGLess/CWL.hs`
-//! (`--export-cwl`). Both are gated on `--experimental-features` (see `cli::run_script`).
+//! Script export mode, mirroring `NGLess/JSONScript.hs` (`--export-json`). It is gated on
+//! `--experimental-features` (see `cli::run_script`).
 //!
 //! `write_script_json` serialises the (validated) original script and the post-transform script to
-//! a single JSON document; `write_cwl` emits a minimal CWL `CommandLineTool` wrapper derived from
-//! the script's `ARGV` usage. Neither is exercised by the functional suite, so the structure mirrors
-//! the Haskell encoders rather than being byte-validated against them (aeson's object key ordering is
+//! a single JSON document. It is not exercised by the functional suite, so the structure mirrors the
+//! Haskell encoders rather than being byte-validated against them (aeson's object key ordering is
 //! itself unspecified).
 
 use std::fs;
@@ -221,144 +220,7 @@ fn enc_uop(op: UOp) -> &'static str {
     }
 }
 
-/// `writeCWL`: emit a minimal CWL `CommandLineTool` wrapper for `script` (saved as `script_fname`)
-/// to `fp`. Mirrors `CWL.hs::writeCWL`/`buildCWL`.
-pub fn write_cwl(script: &Script, script_fname: &str, fp: &str) -> NgResult<()> {
-    let cwl = build_cwl(script_fname, script);
-    write_output_file(fp, cwl.as_bytes())
-}
-
-/// `buildCWL`/`build`: assemble the CWL document from the script's `ARGV` usage.
-fn build_cwl(sfname: &str, sc: &Script) -> String {
-    let inputs = extract_all_argv_usage(sc);
-    let output = extract_output(sc);
-    let mut s = String::new();
-    s.push_str("cwlVersion: cwl:draft-3\n");
-    s.push_str("class: CommandLineTool\n");
-    s.push_str(&format!("baseCommand: [ngless, {sfname}]\n"));
-    s.push_str("inputs:\n");
-    for p in &inputs {
-        s.push_str(&format!("- id: input{p}\n"));
-        s.push_str("  type: Str\n");
-        s.push_str("  inputBinding:\n");
-        s.push_str(&format!("    position: {p}\n"));
-    }
-    s.push_str("outputs:\n");
-    s.push_str("  -id: nglessout\n");
-    s.push_str("  type: File\n");
-    s.push_str("  outputBinding:\n");
-    s.push_str(&format!("    glob: $(inputs.input{output})\n"));
-    s
-}
-
-/// `extractAllARGVUsage`: for each top-level statement, the first `ARGV[<int>]` index it uses (if
-/// any).
-fn extract_all_argv_usage(sc: &Script) -> Vec<i64> {
-    sc.body
-        .iter()
-        .filter_map(|(_, e)| extract_argv_usage(e))
-        .collect()
-}
-
-/// `extractOutput`: the `ARGV` index used by the `ofile=` argument of the first `write(...)` call,
-/// or `-1` if there is none. Mirrors `extractOutput`/`firstJust`.
-fn extract_output(sc: &Script) -> i64 {
-    for (_, e) in &sc.body {
-        if let Expression::FunctionCall(fname, _, kwargs, _) = e {
-            if fname.0 == "write" {
-                if let Some((_, ofile)) = kwargs.iter().find(|(v, _)| v.0 == "ofile") {
-                    if let Some(ix) = extract_argv_usage(ofile) {
-                        return ix;
-                    }
-                }
-            }
-        }
-    }
-    -1
-}
-
-/// `extractARGVUsage`: the first `ARGV[<ConstInt>]` index found in a pre-order walk of `e` (mirrors
-/// `recursiveAnalyse` with a `callCC` exit on the first match).
-///
-/// In Rust, `ARGV` tokenizes to a `BuiltinConstant` node (`tokens.rs` `CONSTANTS`), whereas the
-/// Haskell parser produced a `Lookup`; both forms are matched.
-fn extract_argv_usage(e: &Expression) -> Option<i64> {
-    let mut found = None;
-    recursive_find_argv(e, &mut found);
-    found
-}
-
-/// Pre-order traversal mirroring `recursiveAnalyse`: visit `e`, then its sub-expressions, stopping
-/// at the first `ARGV[<ConstInt>]` index.
-fn recursive_find_argv(e: &Expression, found: &mut Option<i64>) {
-    if found.is_some() {
-        return;
-    }
-    if let Expression::IndexExpression(inner, Index::One(ix)) = e {
-        if let Expression::Lookup(_, v) | Expression::BuiltinConstant(v) = inner.as_ref() {
-            if v.0 == "ARGV" {
-                if let Expression::ConstInt(i) = ix.as_ref() {
-                    *found = Some(*i);
-                    return;
-                }
-            }
-        }
-    }
-    // Recurse into sub-expressions in the same order as `recursiveAnalyse'`.
-    match e {
-        Expression::ListExpression(es) | Expression::Sequence(es) => {
-            for s in es {
-                recursive_find_argv(s, found);
-            }
-        }
-        Expression::UnaryOp(_, a) => recursive_find_argv(a, found),
-        Expression::BinaryOp(_, l, r) => {
-            recursive_find_argv(l, found);
-            recursive_find_argv(r, found);
-        }
-        Expression::Condition(c, t, f) => {
-            recursive_find_argv(c, found);
-            recursive_find_argv(t, found);
-            recursive_find_argv(f, found);
-        }
-        Expression::IndexExpression(inner, ix) => {
-            recursive_find_argv(inner, found);
-            match ix {
-                Index::One(a) => recursive_find_argv(a, found),
-                Index::Two(a, b) => {
-                    if let Some(a) = a {
-                        recursive_find_argv(a, found);
-                    }
-                    if let Some(b) = b {
-                        recursive_find_argv(b, found);
-                    }
-                }
-            }
-        }
-        Expression::Assignment(_, a) => recursive_find_argv(a, found),
-        Expression::FunctionCall(_, arg0, kwargs, block) => {
-            recursive_find_argv(arg0, found);
-            for (_, a) in kwargs {
-                recursive_find_argv(a, found);
-            }
-            if let Some(b) = block {
-                recursive_find_argv(&b.body, found);
-            }
-        }
-        Expression::MethodCall(_, ethis, marg, kwargs) => {
-            recursive_find_argv(ethis, found);
-            if let Some(a) = marg {
-                recursive_find_argv(a, found);
-            }
-            for (_, a) in kwargs {
-                recursive_find_argv(a, found);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Write `bytes` to `fname`, mirroring `withOutputFile` (the export modes write to the named output
+/// Write `bytes` to `fname`, mirroring `withOutputFile` (the export mode writes to the named output
 /// path). The write is atomic (temp sibling + rename, via [`crate::compression::write_atomically`]),
 /// so a half-written file is never visible at `fname`.
 fn write_output_file(fname: &str, bytes: &[u8]) -> NgResult<()> {
@@ -381,66 +243,6 @@ fn write_output_file(fname: &str, bytes: &[u8]) -> NgResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{FuncName, Variable};
-
-    fn argv_index(i: i64) -> Expression {
-        Expression::IndexExpression(
-            Box::new(Expression::Lookup(None, Variable("ARGV".into()))),
-            Index::One(Box::new(Expression::ConstInt(i))),
-        )
-    }
-
-    #[test]
-    fn argv_usage_found_in_nested_call() {
-        // write(input, ofile=ARGV[3]) -> the ofile arg uses ARGV[3]
-        let e = Expression::FunctionCall(
-            FuncName("write".into()),
-            Box::new(Expression::Lookup(None, Variable("input".into()))),
-            vec![(Variable("ofile".into()), argv_index(3))],
-            None,
-        );
-        assert_eq!(extract_argv_usage(&e), Some(3));
-    }
-
-    #[test]
-    fn extract_output_picks_write_ofile() {
-        let sc = Script {
-            header: None,
-            body: vec![(
-                1,
-                Expression::FunctionCall(
-                    FuncName("write".into()),
-                    Box::new(Expression::Lookup(None, Variable("x".into()))),
-                    vec![(Variable("ofile".into()), argv_index(1))],
-                    None,
-                ),
-            )],
-        };
-        assert_eq!(extract_output(&sc), 1);
-        assert_eq!(extract_all_argv_usage(&sc), vec![1]);
-    }
-
-    #[test]
-    fn cwl_from_parsed_script_uses_argv() {
-        // As parsed, `ARGV` is a `BuiltinConstant`: both inputs and the output must be found.
-        let text = "ngless \"1.6\"\nmapped = samfile(ARGV[1])\nwrite(mapped, ofile=ARGV[2])\n";
-        let sc = crate::parser::parse_ngless("s.ngl", true, text).unwrap();
-        assert_eq!(extract_all_argv_usage(&sc), vec![1, 2]);
-        assert_eq!(extract_output(&sc), 2);
-        let cwl = build_cwl("s.ngl", &sc);
-        assert!(cwl.contains("- id: input1\n"));
-        assert!(cwl.contains("- id: input2\n"));
-        assert!(cwl.contains("glob: $(inputs.input2)\n"));
-    }
-
-    #[test]
-    fn extract_output_default_minus_one() {
-        let sc = Script {
-            header: None,
-            body: vec![(1, Expression::ConstInt(5))],
-        };
-        assert_eq!(extract_output(&sc), -1);
-    }
 
     #[test]
     fn json_roundtrip_basic() {

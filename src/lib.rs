@@ -117,7 +117,6 @@ pub(crate) fn help_text() -> String {
          \n\
          Experimental (require --experimental-features):\n\
          \x20     --export-json FILE         Export the script as JSON\n\
-         \x20     --export-cwl FILE          Generate a CWL wrapper for the script\n\
          \n\
          Data management (these do not run a script):\n\
          \x20     --install-reference-data N Download and install a builtin reference\n\

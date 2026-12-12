@@ -84,18 +84,7 @@ overlapping with the CWL (Common Workflow Language).
 
 In particular, much of functionality of ngless can also be accessed in CWL
 workflow, using [our command line wrappers](command-line-wrappers.md) all of
-which have CWL wrappers.
-
-Additionally, (with some limitations), you can embedded a generic NGLess script
-within a larger CWL workflow by using the `--export-cwl` functionality (an
-experimental feature, which must be enabled with `--experimental-features`).
-For example, to automatically generate a wrapper for a script called
-`my-script.ngl`, call:
-
-    ngless --experimental-features --export-cwl=wrapper.cwl my-script.ngl
-
-The automatically generated `wrapper.cwl` file can now be used as a CWL tool
-within a larger pipeline. See more in the [CWL page](cwl.md).
+which have CWL wrappers. See more in the [CWL page](cwl.md).
 
 ## How does ngless interact with job schedulers and HPC clusters?
 

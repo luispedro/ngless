@@ -89,6 +89,11 @@ declare `ngless "1.6"` to run.
   always failed at runtime, but a script with one of them in a branch that was
   never executed used to run.
 - The deprecated `strand` argument to `count()` was removed (use `sense`).
+- The experimental `--export-cwl` option was removed (since NGLess 1.7). The
+  CWL tool descriptions it generated were incomplete and did not follow the CWL
+  specification, so they could not be used in a workflow. It was only available
+  with `--experimental-features`, which documents that such features may change
+  at any time.
 - `import "motus"` and `import "soap"` are rejected (use the [external mOTUs
   module](motus3.md) with `local import`).
 - The values of the `{hash}` auto-comment (and of the `parallel` module's lock
