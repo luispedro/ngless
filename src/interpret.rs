@@ -3495,73 +3495,67 @@ impl Interpreter {
         let n_threads = crate::parallel::n_threads();
         const BLOCK: usize = 4096;
 
-        // Pairs: stream both mates in lockstep, block by block. Processing stops at the shorter
-        // mate (`zip` semantics: once mate 1 runs out, mate 2 is not read further); with input QC
-        // on, the longer mate's leftover records are still decoded so that its input statistics
-        // cover the whole file (as a standalone QC pass would).
-        let process_pairs = |chunk: NgResult<(
-            fastq::RawFastqChunk,
-            FastQEncoding,
-            fastq::RawFastqChunk,
-            FastQEncoding,
-        )>|
-         -> NgResult<PairBlockOut> {
-            let (c1, enc1, c2, enc2) = chunk?;
-            let mut out = PairBlockOut::default();
-            let mut recs1 = c1.records(enc1);
-            let mut recs2 = c2.records(enc2);
-            loop {
-                let r1 = match recs1.next() {
-                    Some(r) => r?,
-                    None => {
-                        if input_qc {
-                            for r in recs2 {
-                                out.i2.update(&r?);
-                            }
-                        }
-                        break;
-                    }
-                };
-                let r2 = match recs2.next() {
-                    Some(r) => r?,
-                    None => {
-                        if input_qc {
-                            out.i1.update(&r1);
-                            for r in recs1 {
-                                out.i1.update(&r?);
-                            }
-                        }
-                        break;
-                    }
-                };
-                if input_qc {
-                    out.i1.update(&r1);
-                    out.i2.update(&r2);
-                }
-                let o1 = self.run_block_on_read(var, r1, block)?;
-                let o2 = self.run_block_on_read(var, r2, block)?;
-                match (o1, o2) {
-                    (Some(a), Some(b)) => {
-                        fastq::fq_encode_into(outenc, &a, &mut out.w1);
-                        out.a1.update(&a);
-                        fastq::fq_encode_into(outenc, &b, &mut out.w2);
-                        out.a2.update(&b);
-                    }
-                    (Some(r), None) | (None, Some(r)) => {
-                        if keep_singles {
-                            fastq::fq_encode_into(outenc, &r, &mut out.ws);
-                            out.as_.update(&r);
-                        }
-                    }
-                    (None, None) => {}
-                }
-            }
-            Ok(out)
-        };
-        // Input QC accumulators, one per input file, in `inputs` order (mate.1, mate.2 per pair,
+        // Pairs: stream both mates in lockstep, block by block, each to its end. The mates must
+        // have the same number of records: if one file ends before the other, that is a data error
+        // (silently stopping at the shorter mate would drop the longer mate's extra reads).
+        // Input accumulators, one per input file, in `inputs` order (mate.1, mate.2 per pair,
         // then singles).
         let mut input_accs: Vec<fastq::FastQStatsAcc> = Vec::new();
         for (f1, f2) in &rs.pairs {
+            let mismatch = |longer: &FastQFilePath, shorter: &FastQFilePath| {
+                NgError::new(
+                    NgErrorType::DataError,
+                    format!(
+                        "Paired-end FastQ files have a different number of reads: \
+                         '{}' has more reads than its mate '{}' (the files may be \
+                         truncated or not actually paired)",
+                        longer.path.display(),
+                        shorter.path.display()
+                    ),
+                )
+            };
+            let process_pairs = |chunk: NgResult<(
+                fastq::RawFastqChunk,
+                FastQEncoding,
+                fastq::RawFastqChunk,
+                FastQEncoding,
+            )>|
+             -> NgResult<PairBlockOut> {
+                let (c1, enc1, c2, enc2) = chunk?;
+                let mut out = PairBlockOut::default();
+                let mut recs1 = c1.records(enc1);
+                let mut recs2 = c2.records(enc2);
+                loop {
+                    let (r1, r2) = match (recs1.next().transpose()?, recs2.next().transpose()?) {
+                        (Some(r1), Some(r2)) => (r1, r2),
+                        (None, None) => break,
+                        (Some(_), None) => return Err(mismatch(f1, f2)),
+                        (None, Some(_)) => return Err(mismatch(f2, f1)),
+                    };
+                    if input_qc {
+                        out.i1.update(&r1);
+                        out.i2.update(&r2);
+                    }
+                    let o1 = self.run_block_on_read(var, r1, block)?;
+                    let o2 = self.run_block_on_read(var, r2, block)?;
+                    match (o1, o2) {
+                        (Some(a), Some(b)) => {
+                            fastq::fq_encode_into(outenc, &a, &mut out.w1);
+                            out.a1.update(&a);
+                            fastq::fq_encode_into(outenc, &b, &mut out.w2);
+                            out.a2.update(&b);
+                        }
+                        (Some(r), None) | (None, Some(r)) => {
+                            if keep_singles {
+                                fastq::fq_encode_into(outenc, &r, &mut out.ws);
+                                out.as_.update(&r);
+                            }
+                        }
+                        (None, None) => {}
+                    }
+                }
+                Ok(out)
+            };
             let (enc1, enc2) = (f1.encoding, f2.encoding);
             let mut chunks1 = fastq::raw_fastq_chunks(
                 crate::compression::open_read(&f1.path.to_string_lossy())?,
@@ -3572,6 +3566,9 @@ impl Interpreter {
                 BLOCK,
             );
             let mut done = false;
+            // Every block but the last of a file is exactly `4 * BLOCK` lines, so blocks stay
+            // aligned record-for-record. An exhausted mate yields empty blocks, so a worker sees
+            // the asymmetric end of the files (and reports it) in the first block where they differ.
             let pair_chunks = std::iter::from_fn(move || {
                 if done {
                     return None;
@@ -3582,8 +3579,6 @@ impl Interpreter {
                         done = true;
                         return Some(Err(e));
                     }
-                    // Mate 1 exhausted: without input QC, mate 2 is not read any further.
-                    None if !input_qc => return None,
                     None => Default::default(),
                 };
                 let c2 = match chunks2.next() {
@@ -3597,10 +3592,8 @@ impl Interpreter {
                 if c1.n_lines() == 0 && c2.n_lines() == 0 {
                     return None;
                 }
-                // Every block but the last of a file is exactly `4 * BLOCK` lines, so blocks stay
-                // aligned record-for-record. Once the mates' blocks differ, one file has ended:
-                // without input QC there is nothing more to pair up.
-                if !input_qc && c1.n_lines() != c2.n_lines() {
+                if c1.n_lines() != c2.n_lines() {
+                    // One file has ended (or is truncated): this block is the last one.
                     done = true;
                 }
                 Some(Ok((c1, enc1, c2, enc2)))
@@ -4153,11 +4146,15 @@ fn write_interleaved_inner<W: Write>(rs: &ReadSet, out: &mut W) -> NgResult<()> 
                 break;
             }
             if q1.len() != q2.len() {
-                return Err(NgError::should_not_occur(format!(
-                    "interleavePair: mismatched lengths: ({}, {})",
-                    q1.len(),
-                    q2.len()
-                )));
+                return Err(NgError::new(
+                    NgErrorType::DataError,
+                    format!(
+                        "Paired-end FastQ files have a different number of reads: '{}' and '{}' \
+                         do not end together (the files may be truncated or not actually paired)",
+                        f1.path.display(),
+                        f2.path.display()
+                    ),
+                ));
             }
             for l in q1.iter().chain(q2.iter()) {
                 out.write_all(l.as_bytes()).map_err(werr)?;

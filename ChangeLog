@@ -52,6 +52,10 @@ Unreleased
 	an aligned read that has no `NM` tag, instead of silently treating its
 	identity as 0 (dropping it, or keeping it with `reverse=True`). Unmapped
 	reads still fail the test as before.
+	* `preprocess()` of paired-end reads now fails with a data error when the two
+	mate files have a different number of reads. Previously, it silently stopped
+	at the end of the shorter file, dropping the extra reads of the longer one.
+	`map()` already rejected such files, but reported an internal error.
 	* Documentation fixes: corrected examples (`preprocess` without assigning
 	its result, a parallel example writing the wrong object), stated the limits
 	of reproducibility and of the `{hash}` auto-comment, warned that the

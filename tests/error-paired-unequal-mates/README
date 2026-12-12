@@ -1,0 +1,5 @@
+mate1.fq has two records, but mate2.fq has only one. Preprocessing must fail with a data error
+rather than silently stopping at the shorter file (which dropped read r2/1).
+
+check.sh also tests the mirror case (mate 2 longer), files whose length differs only past the
+first block of 4096 reads, and a mate with a truncated trailing record.

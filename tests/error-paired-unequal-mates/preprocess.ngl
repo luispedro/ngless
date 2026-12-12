@@ -1,0 +1,5 @@
+ngless '1.6'
+input = paired('mate1.fq', 'mate2.fq')
+input = preprocess(input) using |read|:
+    read = substrim(read, min_quality=20)
+write(input, ofile='output.fq')

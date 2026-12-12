@@ -33,6 +33,9 @@ declare `ngless "1.6"` to run.
   `filter(min_identity_pc=...)` fails on an aligned read without an `NM` tag:
   before, its identity was taken to be 0, so it was silently dropped (or kept,
   with `reverse=True`). Mappers (bwa, minimap2) always output the `NM` tag.
+  Paired-end mate files with different numbers of reads are rejected by
+  `preprocess`: before, the extra reads of the longer file were silently
+  dropped (`map` already rejected them).
 - `count()` with a `functional_map` normalizes by gene length per gene, as
   MOCAT does (since NGLess 1.7): a feature's `{normed}` value is the sum, over
   the genes annotated with it, of each gene's count divided by its length.

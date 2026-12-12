@@ -61,6 +61,10 @@ distributes multi-mappers by length-normalized counts. See :doc:`backwards`.
 * ``filter(min_identity_pc=...)`` now reports an error for an aligned read
   without an ``NM`` tag (whose identity cannot be computed), instead of
   silently treating it as identity 0. See :doc:`backwards`.
+* Paired-end input whose two mate files have a different number of reads is an
+  error in ``preprocess``. Previously, processing silently stopped at the end
+  of the shorter file, and the extra reads of the longer one were lost (while
+  still being counted in the input QC statistics).
 
 Version 1.6.2
 -------------
