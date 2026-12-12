@@ -66,6 +66,13 @@ distributes multi-mappers by length-normalized counts. See :doc:`backwards`.
   of the shorter file, and the extra reads of the longer one were lost (while
   still being counted in the input QC statistics).
 
+**Parallel module:** ``lock1``, ``run_for_all``, ``run_for_all_samples`` and
+``collect`` reject a list in which two entries would be stored under the same
+lock file name (``/`` and ``\`` are replaced by ``_``, so ``a/b`` and ``a_b``
+collide) or in which an entry is repeated. Previously, the two entries shared a
+lock: once one had been processed, the other was silently skipped, and
+``collect()`` reported the same results for both. See :doc:`backwards`.
+
 Version 1.6.2
 -------------
 

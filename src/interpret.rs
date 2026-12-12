@@ -2476,8 +2476,10 @@ impl Interpreter {
         } else {
             format!("{tag}-")
         };
+        // Check before creating any directory or claiming any lock: two entries that share a
+        // sanitized name would share their `.lock`/`.finished` files (and partials).
+        let sane = sanitize_entries(funcname, &names)?;
         let lockdir = self.setup_hash_directory(&prefix, "ngless-locks", &hash)?;
-        let sane: Vec<String> = names.iter().map(|n| sanitize_path(n)).collect();
         let lno = self.cur_lno.load(Ordering::Relaxed);
         let (chosen, guard) = get_lock(&lockdir, &sane, lno)?;
         // Announce the claim (mirrors the `outputListLno' InfoOutput [funcname, ": Obtained lock
@@ -2546,6 +2548,9 @@ impl Interpreter {
         if self.subsample {
             ofile.push_str(".subsample");
         }
+        // `allneeded` names one partial file per entry, so it must not contain entries whose
+        // partials would be the same file.
+        sanitize_entries("collect", &allneeded)?;
         let hash = string_arg(args, "__hash").unwrap_or_default();
         let tag = string_arg(args, "__parallel_tag").unwrap_or_default();
         let prefix = if tag.is_empty() {
@@ -4550,6 +4555,44 @@ fn sanitize_path(s: &str) -> String {
         .collect()
 }
 
+/// Sanitize the entries of a `lock1`/`run_for_all`/`collect` list, failing if two of them would
+/// share a sanitized name. The sanitized name keys the lock, `.finished`/`.failed` markers and
+/// collect partials, so a collision (`a/b` and `a_b`) would silently skip a sample or reuse its
+/// partial for another. Repeated entries are rejected too: they would also yield one lock for
+/// two jobs and a duplicated column in `collect()`. The names themselves are not changed, so lock
+/// directories written by earlier versions remain valid.
+fn sanitize_entries(funcname: &str, names: &[String]) -> NgResult<Vec<String>> {
+    use std::collections::hash_map::Entry;
+    use std::collections::HashMap;
+    let sane: Vec<String> = names.iter().map(|n| sanitize_path(n)).collect();
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for (i, s) in sane.iter().enumerate() {
+        match seen.entry(s.as_str()) {
+            Entry::Vacant(v) => {
+                v.insert(i);
+            }
+            Entry::Occupied(o) => {
+                let j = *o.get();
+                let msg = if names[i] == names[j] {
+                    format!(
+                        "{funcname}: the entry '{}' appears more than once in the list (positions {} and {}). Each entry must be unique.",
+                        names[i],
+                        j + 1,
+                        i + 1
+                    )
+                } else {
+                    format!(
+                        "{funcname}: the entries '{}' and '{}' cannot be told apart, as both are stored as '{s}' (NGLess replaces '/' and '\\' by '_' in file names). Please rename one of them.",
+                        names[j], names[i]
+                    )
+                };
+                return Err(NgError::new(NgErrorType::DataError, msg));
+            }
+        }
+    }
+    Ok(sane)
+}
+
 /// Claim a lock in `lockdir` for the first available entry (mirrors `getLock`). Candidates are
 /// tried in three passes, matching Haskell: first entries that are neither locked nor failed, then
 /// (stale-)locked ones, and finally previously-failed ones. Each candidate is claimed through the
@@ -5734,6 +5777,19 @@ fn type_label(v: &NGLessObject) -> &'static str {
 mod tests {
     use super::*;
     use crate::sam::parse_sam_line;
+
+    #[test]
+    fn sanitize_entries_rejects_collisions() {
+        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            sanitize_entries("lock1", &v(&["a/b", "c\\d", "e"])).unwrap(),
+            v(&["a_b", "c_d", "e"])
+        );
+        for bad in [&["a/b", "a_b"][..], &["x", "a\\b", "a/b"], &["s", "s"]] {
+            let err = sanitize_entries("run_for_all", &v(bad)).unwrap_err();
+            assert_eq!(err.kind, NgErrorType::DataError);
+        }
+    }
 
     #[test]
     fn count_file_unordered_is_normalized() {

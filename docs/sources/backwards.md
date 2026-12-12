@@ -36,6 +36,14 @@ declare `ngless "1.6"` to run.
   Paired-end mate files with different numbers of reads are rejected by
   `preprocess`: before, the extra reads of the longer file were silently
   dropped (`map` already rejected them).
+- `lock1`, `run_for_all`, `run_for_all_samples` and `collect` reject a list
+  with two entries that would be stored under the same file name (since NGLess
+  1.7): `/` and `\` are replaced by `_` in lock file names, so `a/b` and `a_b`
+  collide. A list with a repeated entry is also rejected. Before, the
+  colliding entries shared a lock and `collect()` partial file, so once one had
+  been processed, the other was silently skipped and its column in the
+  `collect()` output repeated the first one's results. Lock file names are
+  unchanged, so runs started with an earlier version can be resumed.
 - `count()` with a `functional_map` normalizes by gene length per gene, as
   MOCAT does (since NGLess 1.7): a feature's `{normed}` value is the sum, over
   the genes annotated with it, of each gene's count divided by its length.

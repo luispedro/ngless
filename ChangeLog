@@ -56,6 +56,13 @@ Unreleased
 	mate files have a different number of reads. Previously, it silently stopped
 	at the end of the shorter file, dropping the extra reads of the longer one.
 	`map()` already rejected such files, but reported an internal error.
+	* `lock1()`, `run_for_all()`, `run_for_all_samples()` and `collect()` fail
+	with a data error, before claiming any lock, when two entries of the list
+	would be stored under the same file name (`/` and `\` are replaced by `_`,
+	so `a/b` and `a_b` collide) or an entry is repeated. Previously, such
+	entries shared a lock: once one of them had finished, the other was
+	silently skipped as finished too, and `collect()` used the same partial
+	result for both columns. The lock file names are unchanged.
 	* Documentation fixes: corrected examples (`preprocess` without assigning
 	its result, a parallel example writing the wrong object), stated the limits
 	of reproducibility and of the `{hash}` auto-comment, warned that the

@@ -388,7 +388,8 @@ collect(counts, ofile='all_counts.tsv.gz')
   `comment=`/`auto_comments=`
 - `set_parallel_tag(tag)` — set the tag used for lock/partial-result directories
 
-Run multiple instances: each picks a different sample via filesystem locks.
+Run multiple instances: each picks a different sample via filesystem locks. List entries must be
+unique, also after `/` and `\` are replaced by `_` (`a/b` and `a_b` are rejected as a collision).
 
 **`run_for_all` vs `lock1`**: the real difference is that only **one** `run_for_all` is allowed per
 script (it applies to the whole script), while `lock1` may be called multiple times. `lock1` is more

@@ -148,6 +148,11 @@ recomputed (delete the `ngless-locks` directory to force this). Similarly, `coll
 hashed values which encode both the script and the position within the script
 (so that if you have more than one `collect()` call, they will not clash).
 
+Within these directories, each entry has its own files, named after the entry
+with any `/` or `\` replaced by `_`. Therefore, a list in which two entries
+would get the same name (for example, `a/b` and `a_b`), or in which an entry is
+repeated, is an error.
+
 Lock files have their modification times updated once every 10 minutes while
 NGLess is running. This allows the programme to easily identify stale files.
 The software is very conservative, but any lock file with a modification time

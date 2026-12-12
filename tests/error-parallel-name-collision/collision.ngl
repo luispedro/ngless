@@ -1,0 +1,7 @@
+ngless "1.6"
+import "parallel" version "1.6"
+
+# 'a/b' and 'a_b' would share a lock file name: this must be an error, not a
+# silently skipped sample
+sample = run_for_all(["a/b", "a_b"])
+print(sample)
