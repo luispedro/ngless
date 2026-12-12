@@ -583,11 +583,26 @@ fn normalize_counts(mode: NMode, counts: &mut [f64], sizes: &[f64]) {
 /// Turn length-normalized counts into `scaled` (rescaled so that they sum to the raw total,
 /// `initial`) or `fpkm` (fragments per kbp per million fragments) counts; `normed` (and `raw`)
 /// are left as they are. Index 0 (the `-1` bucket) is neither summed nor rescaled.
+///
+/// When no fragment was assigned to a feature (empty or all-unmapped input), every count is zero
+/// and stays zero: the scale factor would be `0/0` (`scaled`) or `1e9/0` (`fpkm`), and the
+/// resulting NaNs used to make the zero rows disappear from the output.
 fn scale_normed(mode: NMode, normed: &mut [f64], initial: f64) {
     let factor = match mode {
         NMode::Raw | NMode::Normed => return,
-        NMode::Scaled => initial / normed[1..].iter().sum::<f64>(),
-        NMode::Fpkm => 1.0e9 / initial,
+        NMode::Scaled => {
+            let total: f64 = normed[1..].iter().sum();
+            if total == 0.0 {
+                return;
+            }
+            initial / total
+        }
+        NMode::Fpkm => {
+            if initial == 0.0 {
+                return;
+            }
+            1.0e9 / initial
+        }
     };
     for v in normed[1..].iter_mut() {
         *v *= factor;
@@ -1051,6 +1066,33 @@ mod tests {
         let tsv = perform_count(groups.iter().cloned().map(Ok), &header, "s", &opts).unwrap();
         // count 2, size 1000: normed = 0.002; factor = 1e9 / 2 -> 0.002 * 5e8 = 1e6.
         assert_eq!(tsv, "\ts\n-1\t0\nseq1\t1000000\n");
+    }
+
+    // With no fragment assigned to a feature, `scaled` and `fpkm` report zeros: they used to
+    // produce NaNs, which dropped the zero rows from the output.
+    #[test]
+    fn scaled_and_fpkm_keep_zero_rows_when_nothing_is_counted() {
+        let header = vec![("seq1".to_string(), 1000i64), ("seq2".to_string(), 500)];
+        let unmapped = vec![vec![sl("*", 0, 4, 10)]];
+        for mode in [NMode::Scaled, NMode::Fpkm] {
+            let mut opts = base_opts(AnnotationMode::SeqName);
+            opts.norm_mode = mode;
+            let tsv = perform_count(unmapped.iter().cloned().map(Ok), &header, "s", &opts);
+            assert_eq!(tsv.unwrap(), "\ts\n-1\t1\nseq1\t0\nseq2\t0\n");
+            let tsv = perform_count(std::iter::empty(), &header, "s", &opts);
+            assert_eq!(tsv.unwrap(), "\ts\n-1\t0\nseq1\t0\nseq2\t0\n");
+        }
+    }
+
+    #[test]
+    fn functional_map_scaled_and_fpkm_keep_zero_rows_when_nothing_is_counted() {
+        let header = header_lens(&[("g1", 1000)]);
+        let groups = vec![vec![sl("*", 0, 4, 10)]];
+        let map = "#gene\tko\ng1\tF1\n";
+        for (name, mode) in [("scaled0", NMode::Scaled), ("fpkm0", NMode::Fpkm)] {
+            let tsv = count_functional(name, map, &header, &groups, mode, MMMethod::CountAll);
+            assert_eq!(tsv.unwrap(), "\ts\n-1\t1\nF1\t0\n");
+        }
     }
 
     #[test]

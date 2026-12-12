@@ -1,4 +1,8 @@
 Unreleased
+	* `count()` with `normalization={scaled}` or `{fpkm}` reports zero counts
+	when no read is assigned to any feature (empty or all-unmapped input).
+	Previously, the counts came out as NaN and the rows were silently
+	dropped from the output, even with `discard_zeros=False`.
 	* Packaged module references (`rtype: 'packaged'`) use the annotation
 	their `module.yaml` declares: with `has-mapfile: true`, `count()` uses
 	the pack's functional map (it always looked for a GTF file, so counting

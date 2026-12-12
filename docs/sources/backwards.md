@@ -69,6 +69,12 @@ declare `ngless "1.6"` to run.
   the SAM header, instead of silently not normalizing. `normalization={raw}`
   without `dist1` is unchanged, as are counts with a GFF file or
   `features=['seqname']`.
+- `count()` with `normalization={scaled}` or `normalization={fpkm}` writes
+  a zero row for every feature when no read is assigned to any feature (for
+  example, an empty or all-unmapped sample), as it does with the other
+  normalizations (since NGLess 1.7). Before, the counts were computed as NaN
+  (a division by zero) and these rows were silently left out of the output,
+  even though `discard_zeros` defaults to false.
 - An `else` belongs to the `if` at the same indentation, as in Python (since
   NGLess 1.7). Before, in
   ```

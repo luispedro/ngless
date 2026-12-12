@@ -117,6 +117,10 @@ processing). See :doc:`backwards`.
 
 **Fixes:**
 
+* ``count`` with ``normalization={scaled}`` or ``normalization={fpkm}``
+  reports zero counts when no read is assigned to any feature (for example, an
+  empty or all-unmapped sample). Previously, these rows were silently missing from
+  the output (only the ``-1`` row was written). See :doc:`backwards`.
 * Packaged references declared by external modules (``rtype: 'packaged'``) now
   use the annotation that the module declares: with ``has-mapfile: true``,
   ``count`` uses the functional map in the pack. Previously, it always looked
