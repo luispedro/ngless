@@ -91,6 +91,13 @@ place. An interrupted or failed download no longer leaves a partial reference
 that later runs would use as if it were complete, and several NGLess processes
 can download different modules at the same time without interfering.
 
+**Language:** the language now works as documented in a few places where it did
+not. See :doc:`backwards`.
+
+* An ``else`` belongs to the ``if`` at the same indentation, as in Python.
+  Previously, after a nested ``if``, it was attached to the innermost ``if``,
+  and an ``if``/``else`` inside another block did not parse.
+
 **Fixes:**
 
 * When two variables shared the same files (for example, after ``y = x`` or

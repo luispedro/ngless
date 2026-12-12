@@ -1,4 +1,7 @@
 Unreleased
+	* An `else` binds to the `if` at the same indentation, as in Python.
+	Previously, after a nested `if`, it was attached to the innermost `if`, and
+	an `if`/`else` nested inside another block failed to parse.
 	* Reference and module downloads are installed atomically: the archive is
 	unpacked into a private staging directory, checked, and then moved into
 	place under a per-package lock. Previously, an interrupted or failed

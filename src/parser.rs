@@ -126,11 +126,18 @@ pub fn parse_ngless(fname: &str, req_version: bool, input: &str) -> NgResult<Scr
 struct Parser {
     toks: Vec<PosToken>,
     pos: usize,
+    /// Indentation of the block being parsed (0 at the top level). An `else` must be at the same
+    /// indentation as its `if`.
+    level: usize,
 }
 
 impl Parser {
     fn new(toks: Vec<PosToken>) -> Self {
-        Parser { toks, pos: 0 }
+        Parser {
+            toks,
+            pos: 0,
+            level: 0,
+        }
     }
 
     fn at_end(&self) -> bool {
@@ -567,10 +574,11 @@ impl Parser {
 
     fn conditional(&mut self) -> Option<Expression> {
         self.reserved("if")?;
+        let if_level = self.level;
         let cond = self.innerexpression()?;
         self.operator(':')?;
         let then_b = self.block()?;
-        let else_b = self.mayelse();
+        let else_b = self.mayelse(if_level);
         Some(Expression::Condition(
             Box::new(cond),
             Box::new(then_b),
@@ -578,8 +586,15 @@ impl Parser {
         ))
     }
 
-    fn mayelse(&mut self) -> Expression {
+    /// An optional `else:` block for an `if` at indentation `if_level`. The `else` must be at the
+    /// same indentation as its `if`, so that, in a nested `if`, it binds to the right one (as in
+    /// Python). Inside a block, the `else` line starts with an `Indent` token; at the top level,
+    /// it does not.
+    fn mayelse(&mut self, if_level: usize) -> Expression {
         self.opt(|p| {
+            if if_level > 0 && p.indentation()? != if_level {
+                return None;
+            }
             p.reserved("else")?;
             p.operator(':')?;
             p.block()
@@ -590,6 +605,13 @@ impl Parser {
     fn block(&mut self) -> Option<Expression> {
         self.eol()?;
         let level = self.indentation()?;
+        let outer_level = std::mem::replace(&mut self.level, level);
+        let body = self.block_body(level);
+        self.level = outer_level;
+        Some(Expression::Sequence(body?))
+    }
+
+    fn block_body(&mut self, level: usize) -> Option<Vec<Expression>> {
         let first = self.expression()?;
         let mut body = vec![first];
         while let Some(e) = self.opt(|p| {
@@ -601,7 +623,7 @@ impl Parser {
         }) {
             body.push(e);
         }
-        Some(Expression::Sequence(body))
+        Some(body)
     }
 
     fn ngless_header(&mut self) -> Option<Header> {
@@ -846,6 +868,50 @@ mod tests {
                     Expression::ConstInt(1)
                 ])),
                 Box::new(Expression::Sequence(vec![]))
+            )]
+        );
+    }
+
+    fn cond(c: bool, t: Vec<Expression>, f: Vec<Expression>) -> Expression {
+        Expression::Condition(
+            Box::new(Expression::ConstBool(c)),
+            Box::new(Expression::Sequence(t)),
+            Box::new(Expression::Sequence(f)),
+        )
+    }
+
+    /// An `else` binds to the `if` at the same indentation (as in Python).
+    #[test]
+    fn parse_nested_if_else() {
+        use Expression::ConstInt as I;
+        // The `else` belongs to the outer `if` (it used to be attached to the inner one).
+        assert_eq!(
+            parse_body("if true:\n    if false:\n        0\nelse:\n    1\n"),
+            vec![cond(
+                true,
+                vec![cond(false, vec![I(0)], vec![])],
+                vec![I(1)]
+            )]
+        );
+        // An inner `if`/`else` (it used to be a parse error).
+        assert_eq!(
+            parse_body("if true:\n    if false:\n        0\n    else:\n        1\n    2\n3\n"),
+            vec![
+                cond(
+                    true,
+                    vec![cond(false, vec![I(0)], vec![I(1)]), I(2)],
+                    vec![]
+                ),
+                I(3)
+            ]
+        );
+        // Both at once, with the inner `if` in the outer `else`.
+        assert_eq!(
+            parse_body("if true:\n    0\nelse:\n    if false:\n        1\n    else:\n        2\n"),
+            vec![cond(
+                true,
+                vec![I(0)],
+                vec![cond(false, vec![I(1)], vec![I(2)])]
             )]
         );
     }

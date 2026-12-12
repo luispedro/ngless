@@ -56,7 +56,7 @@ write(counts, ofile='output.tsv')
 - `continue` continues to the next item
 - No user-defined functions (only builtins and module functions)
 - Strings: single or double quotes, standard backslash escapes
-- `if` / `else` work as in Python (`else` takes its own indented block)
+- `if` / `else` work as in Python (`else` takes its own indented block, at the same indentation as its `if`; nesting works)
 - A function call's result cannot be indexed directly: assign it to a variable first
 
 **Module imports:** built-in modules now track the language version, so import them at `version "1.6"`.

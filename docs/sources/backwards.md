@@ -69,6 +69,18 @@ declare `ngless "1.6"` to run.
   the SAM header, instead of silently not normalizing. `normalization={raw}`
   without `dist1` is unchanged, as are counts with a GFF file or
   `features=['seqname']`.
+- An `else` belongs to the `if` at the same indentation, as in Python (since
+  NGLess 1.7). Before, in
+  ```
+  if a:
+      if b:
+          ...
+  else:
+      ...
+  ```
+  the `else` was attached to the inner `if b:`, contrary to the documented
+  behaviour (and to how the script reads), so the wrong branch could be
+  executed. Scripts without nested conditionals are not affected.
 - The deprecated `strand` argument to `count()` was removed (use `sense`).
 - `import "motus"` and `import "soap"` are rejected (use the [external mOTUs
   module](motus3.md) with `local import`).

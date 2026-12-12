@@ -195,6 +195,9 @@ Conditionals work as in Python. For example:
     else:
        val = 20
 
+Conditionals can be nested. An `else` belongs to the `if` at the same
+indentation.
+
 ## Functions
 
 Functions are called with parentheses:
