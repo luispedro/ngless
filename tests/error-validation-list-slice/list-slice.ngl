@@ -1,0 +1,6 @@
+ngless '1.6'
+
+# Lists can only be indexed by a single position: slicing used to pass
+# validation and then fail at runtime
+x = [1, 2, 3]
+y = x[0:2]

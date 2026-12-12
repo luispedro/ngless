@@ -1,0 +1,29 @@
+ngless '1.6'
+
+# Language features that were documented but did not work (or not as documented)
+
+# `read[:]` is the whole read
+input = fastq('sample.fq')
+input = preprocess(input) using |read|:
+    read = read[:]
+write(input, ofile='output.fq')
+
+# `\r` is a carriage return (it used to be a plain `r`)
+println("escape:a\rb\tc\\d")
+
+# An `else` belongs to the `if` at its own indentation (it used to bind to the
+# innermost `if`), and an `if`/`else` can be nested (it used to be a parse error)
+if False:
+    if False:
+        println("wrong: inner-if")
+else:
+    if True:
+        println("nested: ok")
+    else:
+        println("wrong: inner-else")
+
+# `y` is only assigned in one branch: this is a warning, not an error, as the
+# branch that assigns it is taken at runtime
+if True:
+    y = 'conditional: ok'
+println(y)

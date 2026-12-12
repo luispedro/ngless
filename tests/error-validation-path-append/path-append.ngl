@@ -1,0 +1,5 @@
+ngless '1.6'
+
+# `</>` joins two strings; on anything else it used to pass validation and
+# then fail at runtime with an internal error
+x = 1 </> 2

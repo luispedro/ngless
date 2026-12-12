@@ -261,6 +261,7 @@ fn tstring(lex: &mut Lexer) -> NgResult<Option<Token>> {
                 lex.bump();
                 match lex.bump() {
                     Some('n') => s.push('\n'),
+                    Some('r') => s.push('\r'),
                     Some('t') => s.push('\t'),
                     Some('\\') => s.push('\\'),
                     Some(other) => s.push(other),
@@ -530,6 +531,15 @@ mod tests {
         assert_eq!(
             toks(r#"'a\nb'"#),
             vec![Token::Expr(Expression::ConstStr("a\nb".into()))]
+        );
+        assert_eq!(
+            toks(r#"'a\rb\tc\\d\'e\"f'"#),
+            vec![Token::Expr(Expression::ConstStr("a\rb\tc\\d'e\"f".into()))]
+        );
+        // Any other escaped character stands for itself.
+        assert_eq!(
+            toks(r#"'\q'"#),
+            vec![Token::Expr(Expression::ConstStr("q".into()))]
         );
     }
 

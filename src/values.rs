@@ -209,7 +209,9 @@ pub fn eval_binary(op: BOp, a: &NGLessObject, b: &NGLessObject) -> NgResult<NGLe
         },
         BOp::PathAppend => match (a, b) {
             (String(x), String(y)) => Ok(String(path_append(x, y))),
-            _ => Err(NgError::should_not_occur("Operator </>: invalid arguments")),
+            _ => Err(NgError::script(
+                "Operator </> must be applied to a pair of strings",
+            )),
         },
         BOp::EQ => match (a, b) {
             (String(x), String(y)) => Ok(Bool(x == y)),
@@ -370,7 +372,8 @@ pub fn eval_index(
                 Ok(elems[ix as usize].clone())
             }
         }
-        // Read slicing, mirroring the IndexTwo cases of `_evalIndex`.
+        // Read slicing: `read[:]`, `read[s:]`, `read[:e]`, and `read[s:e]`.
+        (Read(_), IndexValue::Two(None, None)) => Ok(v.clone()),
         (Read(r), IndexValue::Two(Some(Integer(s)), None)) => read_slice(r, *s, r.len() as i64),
         (Read(r), IndexValue::Two(None, Some(Integer(e)))) => read_slice(r, 0, *e),
         (Read(r), IndexValue::Two(Some(Integer(s)), Some(Integer(e)))) => read_slice(r, *s, *e),
@@ -590,6 +593,11 @@ mod tests {
             )
             .unwrap(),
             NGLessObject::Read(ShortRead::new("@IRIS", "TAC", vec![96, 97, 97]))
+        );
+        // read[:] -> the whole read
+        assert_eq!(
+            eval_index(&read(), &IndexValue::Two(None, None), None).unwrap(),
+            read()
         );
     }
 

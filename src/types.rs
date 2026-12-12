@@ -23,40 +23,69 @@ struct TypeChecker {
     /// whose assignment failed (which already produced its own error), so the "Could not find
     /// variable" suggestion only fires for the former.
     defined: HashSet<String>,
+    /// Variables that are *definitely* assigned at the current point: like `defined`, but an
+    /// assignment inside an `if` branch only counts after the `if` when every branch makes it.
+    /// A use of a name in `defined` but not in `assigned` may fail at runtime (if the branch
+    /// that assigns it is not taken), so it gets a warning.
+    assigned: HashSet<String>,
+    /// Variables already warned about as possibly unassigned (each is reported once).
+    warned_unassigned: HashSet<String>,
     functions: Vec<Function>,
     methods: Vec<MethodInfo>,
     /// Module constants (name -> type). Empty for the builtin module.
     constants: Vec<(String, NGLType)>,
     errors: Vec<String>,
+    /// Non-fatal diagnostics, as `(line, message)`.
+    warnings: Vec<(usize, String)>,
 }
 
 /// Type-check a script against the builtin module for the given language version. On success
-/// returns the script with all `Lookup` nodes annotated with their inferred types.
+/// returns the script with all `Lookup` nodes annotated with their inferred types. Warnings (e.g.,
+/// a variable that may be used before it is assigned) are printed via `output::warn`.
 pub fn checktypes(
     script: &Script,
     extra_funcs: &[Function],
     constants: &[(String, NGLType)],
 ) -> NgResult<Script> {
+    let (typed, warnings) = checktypes_with_warnings(script, extra_funcs, constants)?;
+    for (lno, w) in warnings {
+        crate::output::warn(lno, &w);
+    }
+    Ok(typed)
+}
+
+/// As `checktypes`, but returns the warnings instead of printing them.
+pub fn checktypes_with_warnings(
+    script: &Script,
+    extra_funcs: &[Function],
+    constants: &[(String, NGLType)],
+) -> NgResult<(Script, Vec<(usize, String)>)> {
     let mut functions = builtin_functions();
     functions.extend_from_slice(extra_funcs);
     let mut tc = TypeChecker {
         line: 0,
         tmap: HashMap::new(),
         defined: HashSet::new(),
+        assigned: HashSet::new(),
+        warned_unassigned: HashSet::new(),
         functions,
         methods: builtin_methods(),
         constants: constants.to_vec(),
         errors: Vec::new(),
+        warnings: Vec::new(),
     };
     let _ = tc.infer_script(&script.body);
     if !tc.errors.is_empty() {
         return Err(NgError::script(tc.errors.join("\n")));
     }
     let body = tc.add_types(&script.body)?;
-    Ok(Script {
-        header: script.header.clone(),
-        body,
-    })
+    Ok((
+        Script {
+            header: script.header.clone(),
+            body,
+        },
+        tc.warnings,
+    ))
 }
 
 impl TypeChecker {
@@ -98,6 +127,7 @@ impl TypeChecker {
                 // Mark the name defined even when the RHS type is unknown, so later uses are not
                 // also flagged as "undefined variable" on top of the right-hand-side error below.
                 self.defined.insert(v.clone());
+                self.assigned.insert(v.clone());
                 match mrtype {
                     None => {
                         self.error_in_line("Cannot infer type for right-hand of assignment");
@@ -111,8 +141,14 @@ impl TypeChecker {
             }
             Expression::Condition(c, te, fe) => {
                 self.check_bool(c)?;
+                // Definite assignment: after the `if`, a variable is assigned only if both
+                // branches assign it (there are no loops, so intersecting the branches suffices).
+                let before = self.assigned.clone();
                 self.infer(te)?;
-                self.infer(fe)
+                let after_true = std::mem::replace(&mut self.assigned, before);
+                self.infer(fe)?;
+                self.assigned.retain(|v| after_true.contains(v));
+                Ok(())
             }
             _ => self.ngl_type_of(e).map(|_| ()),
         }
@@ -180,6 +216,7 @@ impl TypeChecker {
     fn env_insert(&mut self, v: &str, t: NGLType) {
         self.tmap.insert(v.to_string(), t);
         self.defined.insert(v.to_string());
+        self.assigned.insert(v.to_string());
     }
 
     fn check_assignment(&mut self, a: Option<NGLType>, b: Option<NGLType>) {
@@ -226,6 +263,19 @@ impl TypeChecker {
                     let sep = if msg.is_empty() { "" } else { " " };
                     self.error_in_line(format!("Could not find variable `{v}`.{sep}{msg}"));
                     return Err(self.cannot_continue());
+                }
+                if self.defined.contains(v)
+                    && !self.assigned.contains(v)
+                    && self.warned_unassigned.insert(v.clone())
+                {
+                    self.warnings.push((
+                        self.line.max(0) as usize,
+                        format!(
+                            "Variable `{v}` may be used before it is assigned: it is only assigned \
+                             in some branches of an `if`. If no assigning branch runs, the script \
+                             will fail here."
+                        ),
+                    ));
                 }
                 Ok(t)
             }
@@ -296,9 +346,18 @@ impl TypeChecker {
                 self.require_num(tb, b);
                 Ok(Some(Bool))
             }
-            // As in Haskell, `</>` does not check its operands (they have already been walked, so
-            // any error inside them has been reported); the result is always a String.
-            BOp::PathAppend => Ok(Some(String)),
+            BOp::PathAppend => {
+                // An unknown (`None`) operand type has already produced its own error.
+                let ok = |t: &Option<NGLType>| matches!(t, Some(String) | None);
+                if !ok(&ta) || !ok(&tb) {
+                    self.error_in_line(format!(
+                        "Operator </> must be applied to a pair of strings (got {} and {})",
+                        type_name(&ta),
+                        type_name(&tb)
+                    ));
+                }
+                Ok(Some(String))
+            }
             BOp::EQ | BOp::NEQ => {
                 let comparable = matches!(
                     (&ta, &tb),
@@ -358,6 +417,9 @@ impl TypeChecker {
         Ok(self.require_num(t, e))
     }
 
+    /// `x[i]` and `x[a:b]`. Lists can only be indexed with a single element (`x[i]`), while
+    /// reads can only be sliced (`x[a:b]`, each bound optional); anything else would fail at
+    /// runtime, so it is rejected here.
     fn check_index(&mut self, expr: &Expression, index: &Index) -> TR<Option<NGLType>> {
         match index {
             Index::One(e) => {
@@ -372,13 +434,33 @@ impl TypeChecker {
                 }
             }
         }
-        self.check_indexable(expr)
+        let (is_read, t) = self.indexable_type(expr)?;
+        match (is_read, index) {
+            (true, Index::One(_)) => {
+                self.error_in_line(
+                    "Reads cannot be indexed by a single position, only sliced (e.g., read[5:], read[:50], or read[5:50])",
+                );
+            }
+            (false, Index::Two(..)) => {
+                self.error_in_line(
+                    "Lists cannot be sliced, only indexed by a single position (e.g., x[0])",
+                );
+            }
+            _ => {}
+        }
+        Ok(t)
     }
 
     fn check_indexable(&mut self, e: &Expression) -> TR<Option<NGLType>> {
+        Ok(self.indexable_type(e)?.1)
+    }
+
+    /// The type of `e` as an indexable value: whether it is a read (as opposed to a list) and the
+    /// type of an element (for a read, `Read` itself, as slicing a read returns a read).
+    fn indexable_type(&mut self, e: &Expression) -> TR<(bool, Option<NGLType>)> {
         if let Expression::ListExpression(es) = e {
             if es.is_empty() {
-                return Ok(Some(NGLType::Void));
+                return Ok((false, Some(NGLType::Void)));
             }
             let mut ts = Vec::new();
             for e in es {
@@ -387,22 +469,22 @@ impl TypeChecker {
                 }
             }
             return match ts.split_first() {
-                None => Ok(None),
+                None => Ok((false, None)),
                 Some((t, rest)) => {
                     if !rest.iter().all(|r| r == t) {
                         self.error_in_line("List of mixed type");
                     }
-                    Ok(Some(t.clone()))
+                    Ok((false, Some(t.clone())))
                 }
             };
         }
         let t = self.ngl_type_of(e)?;
         match t {
-            Some(NGLType::List(btype)) => Ok(Some(*btype)),
-            Some(NGLType::Read) => Ok(Some(NGLType::Read)),
+            Some(NGLType::List(btype)) => Ok((false, Some(*btype))),
+            Some(NGLType::Read) => Ok((true, Some(NGLType::Read))),
             other => {
                 self.error_in_line(format!("List expected. Type {other:?} provided."));
-                Ok(Some(NGLType::Void))
+                Ok((false, Some(NGLType::Void)))
             }
         }
     }
@@ -763,6 +845,14 @@ fn num_pair_result(ta: Option<NGLType>, tb: Option<NGLType>) -> Option<NGLType> 
     }
 }
 
+/// A type for an error message (`unknown` when it could not be inferred).
+fn type_name(t: &Option<NGLType>) -> std::string::String {
+    match t {
+        Some(t) => format!("{t:?}"),
+        None => "unknown".into(),
+    }
+}
+
 fn trivial_convertable(a: &NGLType, b: &NGLType) -> bool {
     matches!((a, b), (NGLType::SequenceSet, NGLType::String)) || a == b
 }
@@ -983,6 +1073,64 @@ mod tests {
         is_error_text(
             "ngless '0.0'\nx = fastq('fq')\ny = map(x, reference='xpto')\nz = count(y, features=[{gene}])\nwrite(count(z), format='tsv')",
         );
+    }
+
+    #[test]
+    fn path_append_requires_strings() {
+        is_ok_text("ngless '0.0'\nx = 'a' </> 'b'\n");
+        is_error_text("ngless '0.0'\nx = 1 </> 2\n");
+        is_error_text("ngless '0.0'\nx = 'a' </> 2\n");
+        is_error_text("ngless '0.0'\nx = 'a' </> True\n");
+    }
+
+    #[test]
+    fn index_forms() {
+        is_ok_text("ngless '0.0'\nx = [1, 2, 3]\ny = x[0]\n");
+        is_error_text("ngless '0.0'\nx = [1, 2, 3]\ny = x[0:2]\n");
+        is_error_text("ngless '0.0'\nx = [1, 2, 3][:]\n");
+        let pre = |body: &str| {
+            format!(
+                "ngless '0.0'\ninput = fastq('fq')\npreprocess(input) using |read|:\n    {body}\n"
+            )
+        };
+        for ok in [
+            "read = read[:]",
+            "read = read[5:]",
+            "read = read[:5]",
+            "read = read[2:5]",
+        ] {
+            is_ok_text(&pre(ok));
+        }
+        is_error_text(&pre("read = read[5]"));
+    }
+
+    fn type_warnings(text: &str) -> Vec<(usize, String)> {
+        let script = parse_ngless("test", true, text).expect("parse failed");
+        match checktypes_with_warnings(&script, &[], &[]) {
+            Ok((_, ws)) => ws,
+            Err(e) => panic!("Type error on good code: {e} for script:\n{text}"),
+        }
+    }
+
+    #[test]
+    fn possibly_unassigned_variable_warns() {
+        let ws = type_warnings("ngless '0.0'\nif False:\n    x = 1\nprintln(x)\nprintln(x)\n");
+        assert_eq!(ws.len(), 1, "got: {ws:?}");
+        assert_eq!(ws[0].0, 4);
+        assert!(ws[0].1.contains("`x` may be used before it is assigned"));
+        // Only assigned in the `else` branch.
+        let ws =
+            type_warnings("ngless '0.0'\nif False:\n    y = 1\nelse:\n    x = 1\nprintln(x)\n");
+        assert_eq!(ws.len(), 1, "got: {ws:?}");
+        // Assigned before the `if`, or in both branches (including nested ones): no warning.
+        for text in [
+            "ngless '0.0'\nx = 0\nif False:\n    x = 1\nprintln(x)\n",
+            "ngless '0.0'\nif False:\n    x = 1\nelse:\n    x = 2\nprintln(x)\n",
+            "ngless '0.0'\nif False:\n    x = 1\nelse:\n    if True:\n        x = 2\n    else:\n        x = 3\nprintln(x)\n",
+            "ngless '0.0'\nif False:\n    x = 1\n    println(x)\n",
+        ] {
+            assert!(type_warnings(text).is_empty(), "unexpected warning for:\n{text}");
+        }
     }
 
     #[test]

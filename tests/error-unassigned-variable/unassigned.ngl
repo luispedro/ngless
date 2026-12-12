@@ -1,0 +1,8 @@
+ngless '1.6'
+
+# `x` is only assigned in a branch that is not taken. This is a warning when
+# validating (the branch could be taken) and a script error when running (it
+# used to be reported as an internal error)
+if False:
+    x = 1
+println(x)

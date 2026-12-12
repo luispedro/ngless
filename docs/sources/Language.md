@@ -88,9 +88,9 @@ A string can start with either a quote `(U+0022, ")` or a single quote
 `(U+0027,')` or and end with the same character. They can contain any number
 of characters.
 
-Special sequences start with `\`. Standard backslashed escapes can be
-used as `LF` and `CR` (`\n` and `\r` respectively), quotation marks
-(`\'`) or slash (`\\`).
+Special sequences start with `\`: `\n` (line feed), `\r` (carriage
+return), `\t` (tab), and `\\` (a backslash). Any other character after a `\`
+stands for itself, so `\'` and `\"` are quotation marks.
 
 ### Integer
 
@@ -156,7 +156,8 @@ The `+` operator can also perform concatenation of String objects.
 
 
 The `</>` operator is used to concatenate two Strings while also adding a '/'
-character between them. This is useful for concatenating file paths.
+character between them. This is useful for concatenating file paths. Using it
+on anything other than two Strings is an error.
 
 ### Associativity and precedence
 
@@ -175,16 +176,17 @@ There is no division operator.
 
 ## Indexing
 
-Can be used to access only one element or a range of elements in a ShortRead.
-To access one element, is required an identifier followed by an expression
-between brackets. (e.g, x[10]).
+A single element of a list is accessed with an integer index between brackets,
+counting from 0 (e.g., `samples[0]`, or `ARGV[1]`). Lists cannot be sliced.
 
-To obtain a range, is required an identifier and two expressions separated by a
-':' and between brackets. Example:
+A ShortRead can be sliced (but not indexed by a single position), which returns
+a ShortRead with the given range of bases (and their qualities). The range is
+given by two integer expressions separated by `:`, both of which are optional:
 
-* `x[:]` - from position 0 until length of variable x
-* `x[10:]` - from position 10 until length of variable x
-* `x[:10]` - from position 0 until 10
+* `read[:]` - the whole read
+* `read[10:]` - from position 10 until the end of the read
+* `read[:10]` - from position 0 until 10 (exclusive)
+* `read[10:20]` - from position 10 until 20 (exclusive)
 
 ## Conditionals
 
@@ -197,6 +199,11 @@ Conditionals work as in Python. For example:
 
 Conditionals can be nested. An `else` belongs to the `if` at the same
 indentation.
+
+A variable that is assigned only in some branches of a conditional (for
+example, in an `if` without an `else`) may not have a value afterwards. Using
+it produces a warning when the script is checked, and, if no branch that
+assigns it was executed, an error when the script runs.
 
 ## Functions
 

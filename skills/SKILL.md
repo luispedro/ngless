@@ -55,8 +55,9 @@ write(counts, ofile='output.tsv')
 - `discard` skips the current item in a `preprocess` block
 - `continue` continues to the next item
 - No user-defined functions (only builtins and module functions)
-- Strings: single or double quotes, standard backslash escapes
+- Strings: single or double quotes; escapes `\n`, `\r`, `\t`, `\\` (any other escaped character stands for itself, e.g. `\'`)
 - `if` / `else` work as in Python (`else` takes its own indented block, at the same indentation as its `if`; nesting works)
+- Assign a variable in *every* branch (or before the `if`) if it is used afterwards: a variable assigned only in some branches gets a validation warning and fails at runtime if no assigning branch ran
 - A function call's result cannot be indexed directly: assign it to a variable first
 
 **Module imports:** built-in modules now track the language version, so import them at `version "1.6"`.
@@ -83,11 +84,11 @@ deprecation warning.
 | Counts (CountTable) | A counts table |
 | List of X | Homogeneous list: `[1, 2, 3]` |
 
-**Operators:** `+`, `-`, `*`, `<`, `>`, `<=`, `>=`, `==`, `!=`, `</>` (path join), `not`, `len()`
+**Operators:** `+`, `-`, `*`, `<`, `>`, `<=`, `>=`, `==`, `!=`, `</>` (path join; Strings only), `not`, `len()`
 Mixing Integer and Double in an arithmetic expression yields a Double.
 
 **Indexing:** slicing a read — `read[3:]`, `read[:10]`, `read[5:20]`, `read[:]` — and single-element
-indexing of a list — `samples[0]`. The indexed thing must be a *variable*: write
+indexing of a list — `samples[0]`. Nothing else: `read[5]` and `samples[0:2]` are validation errors. The indexed thing must be a *variable*: write
 `xs = readlines('samples.txt')` then `xs[0]`, not `readlines('samples.txt')[0]`.
 
 ---

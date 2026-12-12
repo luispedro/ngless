@@ -1,0 +1,8 @@
+ngless '1.6'
+
+# Reads can only be sliced (read[a:b]): a single index used to pass validation
+# and then fail at runtime
+input = fastq('sample.fq')
+input = preprocess(input) using |read|:
+    read = read[5]
+write(input, ofile='output.fq')

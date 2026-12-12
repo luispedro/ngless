@@ -92,11 +92,21 @@ that later runs would use as if it were complete, and several NGLess processes
 can download different modules at the same time without interfering.
 
 **Language:** the language now works as documented in a few places where it did
-not. See :doc:`backwards`.
+not, and more mistakes are caught when the script is checked, before it runs
+(instead of failing with an internal error, possibly after hours of
+processing). See :doc:`backwards`.
 
 * An ``else`` belongs to the ``if`` at the same indentation, as in Python.
   Previously, after a nested ``if``, it was attached to the innermost ``if``,
   and an ``if``/``else`` inside another block did not parse.
+* ``read[:]`` (the whole read) works; it failed at runtime.
+* ``"\r"`` is a carriage return, as documented (it was the letter ``r``).
+* ``</>`` must be applied to two strings, indexing a read with a single
+  position (``read[5]``) and slicing a list (``xs[0:2]``) are errors: all of
+  them used to pass validation and then fail at runtime.
+* A variable that is assigned only in some branches of an ``if`` and used
+  afterwards gets a warning. If, at runtime, it has no value, the error says so
+  (it used to be reported as an internal error in NGLess).
 
 **Fixes:**
 

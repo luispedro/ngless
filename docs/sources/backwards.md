@@ -81,6 +81,13 @@ declare `ngless "1.6"` to run.
   the `else` was attached to the inner `if b:`, contrary to the documented
   behaviour (and to how the script reads), so the wrong branch could be
   executed. Scripts without nested conditionals are not affected.
+- `\r` in a string is a carriage return (since NGLess 1.7), as documented.
+  Before, it was the letter `r` (`\r` was handled like an unknown escape).
+- Some mistakes are now validation errors (since NGLess 1.7): `</>` applied to
+  anything other than two strings, indexing a read with a single position
+  (`read[5]`; reads can only be sliced), and slicing a list (`xs[0:2]`). These
+  always failed at runtime, but a script with one of them in a branch that was
+  never executed used to run.
 - The deprecated `strand` argument to `count()` was removed (use `sense`).
 - `import "motus"` and `import "soap"` are rejected (use the [external mOTUs
   module](motus3.md) with `local import`).

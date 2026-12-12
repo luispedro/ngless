@@ -976,8 +976,13 @@ impl Interpreter {
                         return Ok(value.clone());
                     }
                 }
+                // Type checking guarantees that `v` is assigned somewhere before this point, so a
+                // missing value means its assignment is in an `if` branch that was not taken.
                 self.env.get(v).cloned().ok_or_else(|| {
-                    NgError::should_not_occur(format!("Variable lookup error. Variable: {v}"))
+                    NgError::script(format!(
+                        "Variable `{v}` was used before being assigned a value: it is only \
+                         assigned inside an `if` branch that was not executed."
+                    ))
                 })
             }
             Expression::BuiltinConstant(Variable(v)) => match v.as_str() {
