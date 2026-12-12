@@ -90,6 +90,13 @@ archive is unpacked into a private directory, checked, and only then moved into
 place. An interrupted or failed download no longer leaves a partial reference
 that later runs would use as if it were complete, and several NGLess processes
 can download different modules at the same time without interfering.
+Processes downloading the *same* reference or module also no longer interfere:
+the lock that makes the others wait expired after five minutes but was only
+refreshed every ten, so a slow download could be taken over by a second
+process, and both would install the same package at once. Lock files are now
+refreshed well before they expire, carry an owner token so a process never
+removes another's lock, and a download checks it still holds its lock before
+installing.
 
 **Language:** the language now works as documented in a few places where it did
 not, and more mistakes are caught when the script is checked, before it runs

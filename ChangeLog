@@ -11,6 +11,15 @@ Unreleased
 	* A variable assigned only in some branches of an `if` and used afterwards
 	produces a validation warning; if it has no value at runtime, this is
 	reported as a script error, not as an internal error.
+	* Fix the lock guarding reference and module downloads: it expired after
+	five minutes but its holder only refreshed it every ten, so a download
+	taking longer than five minutes could be taken over by a second process
+	and both would install the same package concurrently (possibly deleting a
+	complete install in use). Locks are now refreshed at a quarter of their
+	expiry time (at most every ten minutes) on the monotonic clock, lock files
+	carry an owner token so that releasing or reclaiming a lock never removes
+	another process's lock, and downloads re-check that they hold their lock
+	before installing.
 	* Reference and module downloads are installed atomically: the archive is
 	unpacked into a private staging directory, checked, and then moved into
 	place under a per-package lock. Previously, an interrupted or failed

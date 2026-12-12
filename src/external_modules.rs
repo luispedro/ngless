@@ -687,7 +687,7 @@ fn download_module(name: &str, version: &str) -> NgResult<PathBuf> {
         nameversion.to_string_lossy()
     );
     use crate::reference::{download_lock_parameters, download_to_staging, publish_dir};
-    crate::lockfile::with_lock_file(download_lock_parameters(&destdir), || {
+    crate::lockfile::with_lock_file_guard(download_lock_parameters(&destdir), |lock| {
         // Another process may have installed it while we waited for the lock.
         if destdir.join("module.yaml").is_file() {
             return Ok(());
@@ -706,6 +706,7 @@ fn download_module(name: &str, version: &str) -> NgResult<PathBuf> {
                 ),
             ));
         }
+        lock.verify()?;
         publish_dir(&staged, &destdir)
     })?;
     Ok(destdir)

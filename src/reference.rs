@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::errors::{NgError, NgErrorType, NgResult};
-use crate::lockfile::{with_lock_file, LockParameters, WhenExistsStrategy};
+use crate::lockfile::{with_lock_file, with_lock_file_guard, LockParameters, WhenExistsStrategy};
 
 /// A builtin reference: the canonical (short) name, an alias, and a pack version. Mirrors the
 /// `builtinReferences` list in `ReferenceDatabases.hs`. These references were obtained from
@@ -280,7 +280,7 @@ pub fn install_data(
     // into place. A failed or interrupted install therefore never leaves a partial `destdir` that a
     // later run would mistake for a complete reference (`find_data_files` only checks the FASTA).
     let parent = destdir.parent().unwrap_or(&basedir).to_path_buf();
-    with_lock_file(download_lock_parameters(&destdir), || {
+    with_lock_file_guard(download_lock_parameters(&destdir), |lock| {
         if find_data_files(refname).is_some() {
             return Ok(());
         }
@@ -295,6 +295,7 @@ pub fn install_data(
                 ),
             ));
         }
+        lock.verify()?;
         publish_dir(staging.path(), &destdir)?;
         crate::output::info(0, "Reference download completed!");
         Ok(())
@@ -306,6 +307,11 @@ pub fn install_data(
 /// cached file): the lock file is `<target>.download.lock`, so concurrent installs of the same
 /// package serialise while installs of different packages proceed independently. The parent
 /// directory is created so the lock file can be.
+///
+/// A lock not refreshed for five minutes is taken to belong to a dead process. The holder's
+/// heartbeat refreshes it every [`crate::lockfile::heartbeat_interval`] of that (75 seconds), so a
+/// healthy download of any length keeps it, and callers [`verify`](crate::lockfile::LockGuard::verify)
+/// the lock again right before publishing.
 pub(crate) fn download_lock_parameters(target: &Path) -> LockParameters {
     let lock_fname = {
         let mut p = target.as_os_str().to_os_string();
@@ -422,7 +428,8 @@ fn unpack_tar_from_url(url: &str, tar_base: &Path, destdir: &Path) -> NgResult<(
 }
 
 /// Atomically publish the fully prepared directory `src` as `dest` (same filesystem) with a single
-/// `rename`. Callers hold the package's download lock and have already established that `dest` is
+/// `rename`. Callers hold the package's download lock (and have just
+/// [`verify`](crate::lockfile::LockGuard::verify)-ed it) and have already established that `dest` is
 /// not a complete install, so an existing `dest` is a leftover partial install (e.g. from an older
 /// NGLess that unpacked in place): it is moved aside and deleted. Readers see either no `dest` or
 /// the complete one.
