@@ -89,6 +89,13 @@ declare `ngless "1.6"` to run.
   always failed at runtime, but a script with one of them in a branch that was
   never executed used to run.
 - The deprecated `strand` argument to `count()` was removed (use `sense`).
+- Packaged module references are installed in `References/<name>-<name-version>`
+  (since NGLess 1.7), instead of `References/<name>`, and must contain the
+  annotation files their `module.yaml` declares. Before, `name-version` was
+  ignored, so a pack installed for an older version of a module was used
+  without checking it, and `has-gtf`/`has-mapfile` were ignored (counting
+  always looked for a GTF file). Packs installed by earlier versions are
+  downloaded again.
 - The experimental `--export-cwl` option was removed (since NGLess 1.7). The
   CWL tool descriptions it generated were incomplete and did not follow the CWL
   specification, so they could not be used in a workflow. It was only available

@@ -250,19 +250,35 @@ impl RawReference {
     /// (mirrors `FromJSON ExternalReference` + `addPathToRef`).
     fn convert(self, dir: &Path) -> NgResult<ExternalReference> {
         match self.rtype.as_deref() {
-            Some("packaged") => Ok(ExternalReference::Packaged {
-                name: self.name,
-                name_version: self.name_version.ok_or_else(|| {
+            Some("packaged") => {
+                let name_version = self.name_version.ok_or_else(|| {
                     NgError::script(
                         "Error in module.yaml: packaged reference is missing 'name-version'",
                     )
-                })?,
-                url: self.url.ok_or_else(|| {
-                    NgError::script("Error in module.yaml: packaged reference is missing 'url'")
-                })?,
-                has_gtf: self.has_gtf,
-                has_mapfile: self.has_mapfile,
-            }),
+                })?;
+                // Both name the directory the pack is installed in (`<name>-<name-version>`).
+                for (key, value) in [("name", &self.name), ("name-version", &name_version)] {
+                    if value.is_empty()
+                        || value == "."
+                        || value == ".."
+                        || value.contains(['/', '\\'])
+                    {
+                        return Err(NgError::script(format!(
+                            "Error in module.yaml: invalid '{key}' for packaged reference: \
+                             '{value}' (it must be non-empty and cannot contain path separators)"
+                        )));
+                    }
+                }
+                Ok(ExternalReference::Packaged {
+                    name: self.name,
+                    name_version,
+                    url: self.url.ok_or_else(|| {
+                        NgError::script("Error in module.yaml: packaged reference is missing 'url'")
+                    })?,
+                    has_gtf: self.has_gtf,
+                    has_mapfile: self.has_mapfile,
+                })
+            }
             _ => {
                 let fa_file = self.fasta_file.ok_or_else(|| {
                     NgError::script("Error in module.yaml: reference is missing 'fasta-file'")
@@ -957,6 +973,26 @@ mod tests {
                 assert_eq!(fa_file, "https://example.org/d.fna.gz");
             }
             other => panic!("expected a direct reference, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn packaged_reference_names_must_be_path_components() {
+        for (name, version) in [
+            ("cat/alog", "1.0"),
+            ("catalog", "../x"),
+            ("catalog", ""),
+            ("..", "1"),
+        ] {
+            let yaml = format!(
+                "name: t\nversion: '0.0'\nreferences:\n  - rtype: packaged\n    name: '{name}'\n    \
+                 name-version: '{version}'\n    url: https://example.org/c.tar.gz\n"
+            );
+            let raw: RawModule = serde_yaml::from_str(&yaml).expect("valid YAML");
+            let err = ExternalModule::from_raw(raw, PathBuf::from("/mods/t.ngm/0.0"))
+                .err()
+                .unwrap_or_else(|| panic!("accepted name={name:?} version={version:?}"));
+            assert!(format!("{err:?}").contains("invalid"), "{err:?}");
         }
     }
 

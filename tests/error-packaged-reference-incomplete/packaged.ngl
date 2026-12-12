@@ -1,0 +1,6 @@
+ngless '1.6'
+local import "catalog" version "1.0"
+
+mapped = samfile('basic.sam')
+counted = count(mapped, features=['ko'], multiple={all1}, reference='catalog')
+write(counted, ofile='output.ko.raw.txt')

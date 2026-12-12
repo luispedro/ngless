@@ -65,6 +65,15 @@ same format as the builtin references (as produced by ``ngless
             has-gtf: false
             has-mapfile: true
 
+``has-gtf`` and ``has-mapfile`` declare which annotation the pack contains
+(``Annotation/annotation.gtf.gz`` or ``Annotation/functional.map.gz``), which is
+what ``count(..., reference='catalog')`` uses. The download must contain the
+declared files. The pack is installed in a directory named by ``name`` and
+``name-version`` (here, ``References/catalog-1.0`` in the NGLess data
+directory), so changing ``name-version`` makes NGLess download the new pack
+instead of using a previously installed one. Neither ``name`` nor
+``name-version`` may contain path separators.
+
 ### Initialization
 
 An `init` section defines an initialization command. This will be run

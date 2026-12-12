@@ -7,12 +7,19 @@
 //! ```text
 //! References/<name>/Sequence/BWAIndex/reference.fa.gz
 //! References/<name>/Annotation/annotation.gtf.gz       (optional)
+//! References/<name>/Annotation/functional.map.gz       (optional)
 //! ```
 //!
 //! `ensure_data_present` first looks for an already-installed copy (user data dir, then global),
 //! exactly as `findDataFiles` does. If none is found and the name is a builtin reference, it is
 //! downloaded from the configured base URL and unpacked, mirroring `installData` →
 //! `downloadExpandTar`.
+//!
+//! A *packaged* module reference (`rtype: 'packaged'` in a `module.yaml`) declares which annotation
+//! files its pack contains (`has-gtf`, `has-mapfile`) and a `name-version`. Unlike the Haskell
+//! build, which ignored all three, these determine the annotation that `count()` uses, the files an
+//! install must contain, and the install directory (`References/<name>-<name-version>`), so that a
+//! new version of a pack is downloaded instead of an older install being reused.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -93,11 +100,12 @@ const REFERENCE_PATH: &str = "Sequence/BWAIndex/reference.fa.gz";
 
 /// The resolved on-disk paths of a reference pack (mirrors Haskell's `ReferenceFilePaths`).
 ///
-/// For a builtin/packaged reference, `fa_file` and `gff_file` are always the canonical locations
-/// within the pack — the GFF path is *constructed* unconditionally (not probed for existence),
-/// exactly as `wrapRefDir` does — and `functional_map` is always `None`. A direct external-module
-/// reference (`module_direct_reference`) instead sets exactly the files declared in its `references:`
-/// entry, so it may populate `functional_map` (and leave `gff_file` unset).
+/// For a builtin reference, `fa_file` and `gff_file` are always the canonical locations within the
+/// pack — the GFF path is *constructed* unconditionally (not probed for existence), exactly as
+/// `wrapRefDir` does — and `functional_map` is always `None`. A packaged module reference sets the
+/// annotation files its `module.yaml` declares (`has-gtf`, `has-mapfile`), which are checked to
+/// exist. A direct external-module reference (`module_direct_reference`) sets exactly the files
+/// declared in its `references:` entry.
 pub struct ReferenceFilePaths {
     pub fa_file: Option<String>,
     pub gff_file: Option<String>,
@@ -124,15 +132,98 @@ pub fn ensure_data_present(
     if let Some(paths) = module_direct_reference(refname, module_refs)? {
         return Ok(paths);
     }
-    let refdir = match find_data_files(refname) {
+    let pack = packaged_module_reference(refname, module_refs);
+    let dirname = pack.as_ref().map_or(refname, |p| p.dirname.as_str());
+    let refdir = match find_data_files(dirname) {
         Some(refdir) => refdir,
         None => install_data(refname, ngl_version, module_refs)?,
     };
-    Ok(ReferenceFilePaths {
-        fa_file: Some(build_fa_path(&refdir)),
-        gff_file: Some(refdir.join(GFF_PATH).to_string_lossy().into_owned()),
-        functional_map: None,
+    let path_of = |rel: &str| refdir.join(rel).to_string_lossy().into_owned();
+    match pack {
+        None => Ok(ReferenceFilePaths {
+            fa_file: Some(build_fa_path(&refdir)),
+            gff_file: Some(path_of(GFF_PATH)),
+            functional_map: None,
+        }),
+        Some(pack) => {
+            // The install may predate this version of NGLess (which did not check the declared
+            // annotation files) or have been modified since.
+            if let Some(missing) = missing_files(&refdir, &pack.required_files()) {
+                return Err(NgError::new(
+                    NgErrorType::DataError,
+                    format!(
+                        "Reference '{refname}' is installed in '{}', but it does not contain {missing} \
+                         (which its module declares). Remove that directory to download it again.",
+                        refdir.display()
+                    ),
+                ));
+            }
+            Ok(ReferenceFilePaths {
+                fa_file: Some(build_fa_path(&refdir)),
+                gff_file: pack.has_gtf.then(|| path_of(GFF_PATH)),
+                functional_map: pack.has_mapfile.then(|| path_of(FUNCTIONAL_MAP_PATH)),
+            })
+        }
+    }
+}
+
+/// A packaged module reference, as declared in its `module.yaml`.
+struct PackagedReference {
+    url: String,
+    /// The directory it is installed in, under `References/`: `<name>-<name-version>`, so that
+    /// each version of a pack is installed (and found) separately.
+    dirname: String,
+    has_gtf: bool,
+    has_mapfile: bool,
+}
+
+impl PackagedReference {
+    /// The files the pack must contain: the FASTA and every declared annotation file.
+    fn required_files(&self) -> Vec<&'static str> {
+        let mut files = vec![REFERENCE_PATH];
+        if self.has_gtf {
+            files.push(GFF_PATH);
+        }
+        if self.has_mapfile {
+            files.push(FUNCTIONAL_MAP_PATH);
+        }
+        files
+    }
+}
+
+/// The packaged module reference named `refname`, if any. Packaged references are searched before
+/// the builtin ones (mirrors `installData`'s `findReference (refs ++ builtinReferences)`).
+fn packaged_module_reference(
+    refname: &str,
+    module_refs: &[crate::external_modules::ExternalReference],
+) -> Option<PackagedReference> {
+    use crate::external_modules::ExternalReference;
+    module_refs.iter().find_map(|r| match r {
+        ExternalReference::Packaged {
+            name,
+            name_version,
+            url,
+            has_gtf,
+            has_mapfile,
+        } if name == refname => Some(PackagedReference {
+            url: url.clone(),
+            dirname: format!("{name}-{name_version}"),
+            has_gtf: *has_gtf,
+            has_mapfile: *has_mapfile,
+        }),
+        _ => None,
     })
+}
+
+/// The `files` (relative paths) missing from `dir`, quoted and comma-separated, or `None` if they
+/// are all present.
+fn missing_files(dir: &Path, files: &[&str]) -> Option<String> {
+    let missing: Vec<String> = files
+        .iter()
+        .filter(|f| !dir.join(f).is_file())
+        .map(|f| format!("'{f}'"))
+        .collect();
+    (!missing.is_empty()).then(|| missing.join(", "))
 }
 
 /// Resolve a direct external-module reference (mirrors `moduleDirectReference`): find the first
@@ -227,17 +318,15 @@ pub fn install_data(
     ngl_version: (i64, i64),
     module_refs: &[crate::external_modules::ExternalReference],
 ) -> NgResult<PathBuf> {
-    use crate::external_modules::ExternalReference;
     // A packaged module reference is searched before the builtin list (mirrors `installData`'s
     // `findReference (refs ++ builtinReferences)`, where `refs` are the modules' packaged references);
-    // its URL is used directly.
-    let packaged_url = module_refs.iter().find_map(|r| match r {
-        ExternalReference::Packaged { name, url, .. } if name == refname => Some(url.clone()),
-        _ => None,
-    });
-
-    let url = match packaged_url {
-        Some(url) => url,
+    // its URL is used directly. It is installed in a directory named by its version and must contain
+    // the annotation files it declares.
+    let (url, dirname, required) = match packaged_module_reference(refname, module_refs) {
+        Some(pack) => {
+            let required = pack.required_files();
+            (pack.url, pack.dirname, required)
+        }
         None => {
             let bref = find_builtin(refname).ok_or_else(|| {
                 // Suggest the closest builtin reference name or alias ("Did you mean ...?").
@@ -261,12 +350,16 @@ pub fn install_data(
             let base = base.trim_end_matches('/');
             // The URL uses the canonical reference name; the install directory uses the user-typed
             // name.
-            format!("{base}/References/{maj}.{min}/{}.tar.gz", bref.name)
+            (
+                format!("{base}/References/{maj}.{min}/{}.tar.gz", bref.name),
+                refname.to_string(),
+                vec![REFERENCE_PATH],
+            )
         }
     };
 
     let basedir = install_basedir()?;
-    let destdir = basedir.join("References").join(refname);
+    let destdir = basedir.join("References").join(&dirname);
 
     // Guard the download+unpack with a lock so two concurrent NGLess processes installing the same
     // reference do not race on `destdir`. This goes beyond the Haskell builtin `installData` path
@@ -281,17 +374,17 @@ pub fn install_data(
     // later run would mistake for a complete reference (`find_data_files` only checks the FASTA).
     let parent = destdir.parent().unwrap_or(&basedir).to_path_buf();
     with_lock_file_guard(download_lock_parameters(&destdir), |lock| {
-        if find_data_files(refname).is_some() {
+        if find_data_files(&dirname).is_some() {
             return Ok(());
         }
         crate::output::info(0, &format!("Starting download from {url}"));
         let staging = download_to_staging(&url, &parent)?;
-        if !staging.path().join(REFERENCE_PATH).is_file() {
+        if let Some(missing) = missing_files(staging.path(), &required) {
             return Err(NgError::new(
                 NgErrorType::DataError,
                 format!(
-                    "Reference archive downloaded from {url} does not contain the expected file \
-                     '{REFERENCE_PATH}'."
+                    "Reference archive downloaded from {url} does not contain the expected \
+                     file(s) {missing}."
                 ),
             ));
         }
@@ -873,6 +966,46 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    fn packaged(has_gtf: bool, has_mapfile: bool) -> crate::external_modules::ExternalReference {
+        crate::external_modules::ExternalReference::Packaged {
+            name: "catalog".into(),
+            name_version: "1.2".into(),
+            url: "https://example.org/catalog.tar.gz".into(),
+            has_gtf,
+            has_mapfile,
+        }
+    }
+
+    #[test]
+    fn packaged_reference_layout_follows_manifest() {
+        let refs = [packaged(false, true)];
+        assert!(packaged_module_reference("other", &refs).is_none());
+        let pack = packaged_module_reference("catalog", &refs).unwrap();
+        // The version is part of the install directory.
+        assert_eq!(pack.dirname, "catalog-1.2");
+        assert_eq!(
+            pack.required_files(),
+            vec![REFERENCE_PATH, FUNCTIONAL_MAP_PATH]
+        );
+        let pack = packaged_module_reference("catalog", &[packaged(true, false)]).unwrap();
+        assert_eq!(pack.required_files(), vec![REFERENCE_PATH, GFF_PATH]);
+        let pack = packaged_module_reference("catalog", &[packaged(false, false)]).unwrap();
+        assert_eq!(pack.required_files(), vec![REFERENCE_PATH]);
+    }
+
+    #[test]
+    fn missing_files_lists_absent_declared_files() {
+        let dir = scratch("missing");
+        fs::create_dir_all(dir.join("Sequence/BWAIndex")).unwrap();
+        fs::write(dir.join(REFERENCE_PATH), b"").unwrap();
+        assert_eq!(missing_files(&dir, &[REFERENCE_PATH]), None);
+        assert_eq!(
+            missing_files(&dir, &[REFERENCE_PATH, GFF_PATH, FUNCTIONAL_MAP_PATH]),
+            Some(format!("'{GFF_PATH}', '{FUNCTIONAL_MAP_PATH}'"))
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

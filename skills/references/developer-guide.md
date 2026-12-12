@@ -309,8 +309,9 @@ Notes:
   command has run), so do not use it.
 - A single `citation:` string is accepted as well as a `citations:` list.
 
-References may also be declared as `packaged` reference packs (with `name-version` and `url`), which
-are downloaded on first use. Module-declared references are usable from `map(..., reference=...)` and
+References may also be declared as `packaged` reference packs (with `name-version`, `url`, `has-gtf`
+and `has-mapfile`), which are downloaded on first use into `References/<name>-<name-version>`;
+`has-gtf`/`has-mapfile` select the annotation `count(..., reference=...)` uses. Module-declared references are usable from `map(..., reference=...)` and
 `count(..., reference=...)`.
 
 **Import rules**: a plain `import` is only accepted for *known* modules (`KNOWN_MODULES` in

@@ -1,4 +1,11 @@
 Unreleased
+	* Packaged module references (`rtype: 'packaged'`) use the annotation
+	their `module.yaml` declares: with `has-mapfile: true`, `count()` uses
+	the pack's functional map (it always looked for a GTF file, so counting
+	failed). Downloads must contain the declared files, and an installed pack
+	missing one is reported. Packs are installed in
+	`References/<name>-<name-version>`, so a new `name-version` is downloaded
+	instead of an older install being reused.
 	* Removed the experimental `--export-cwl` option: the CWL tool
 	descriptions it generated were incomplete (inputs could be missing) and
 	did not follow the CWL specification. Using it is now an error that asks

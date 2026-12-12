@@ -1,0 +1,7 @@
+name: 'direct'
+version: '1.0'
+references:
+    -
+        name: 'direct'
+        fasta-file: 'reference.fna'
+        map-file: 'functional.map'

@@ -1,0 +1,11 @@
+name: 'catalog'
+version: '1.0'
+references:
+    -
+        rtype: 'packaged'
+        name: 'catalog'
+        name-version: '1.0'
+        # Never downloaded: the test installs the pack in data/ (see ngless.conf)
+        url: 'http://127.0.0.1:9/catalog-1.0.tar.gz'
+        has-gtf: false
+        has-mapfile: true

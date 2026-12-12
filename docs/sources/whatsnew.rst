@@ -117,6 +117,14 @@ processing). See :doc:`backwards`.
 
 **Fixes:**
 
+* Packaged references declared by external modules (``rtype: 'packaged'``) now
+  use the annotation that the module declares: with ``has-mapfile: true``,
+  ``count`` uses the functional map in the pack. Previously, it always looked
+  for a GTF file, so counting failed. A download must contain the declared
+  files, and an installed pack that does not is reported as an error. Packs are
+  now installed in a directory that includes their ``name-version``, so a new
+  version of a pack is downloaded instead of an older install being used. See
+  :doc:`backwards`.
 * When two variables shared the same files (for example, after ``y = x`` or
   ``g = group([x], name='s')``), writing one of them could move the files away,
   so writing the other one afterwards failed with "No such file or directory".
