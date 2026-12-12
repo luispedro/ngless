@@ -197,9 +197,7 @@ impl Annotator {
                 }
             }
             Annotator::Gff { intervals, .. } => {
-                for sr in samlines {
-                    annotate_sam_gff(opts, intervals, sr, &mut raw);
-                }
+                annotate_gff_group(opts, intervals, samlines, &mut raw)?;
             }
         }
         // listNub: dedup (the count only depends on the set).
@@ -286,98 +284,156 @@ fn match_strand(query: GffStrand, feat: GffStrand) -> bool {
     query == GffStrand::Unstranded || query == feat
 }
 
-/// Annotate a single SAM line against the GFF interval map (`annotateSamLineGFF`), appending the
+/// The other strand (an unstranded/unknown query is unchanged).
+fn invert_strand(s: GffStrand) -> GffStrand {
+    match s {
+        GffStrand::Pos => GffStrand::Neg,
+        GffStrand::Neg => GffStrand::Pos,
+        other => other,
+    }
+}
+
+/// Whether `a` and `b` are the two mates of one paired alignment: one is the first and the other
+/// the second read of the pair, and each record's `RNEXT`/`PNEXT` points at the other.
+fn are_mates(a: &SamLine, b: &SamLine) -> bool {
+    a.is_paired()
+        && b.is_paired()
+        && ((a.is_first_in_pair() && b.is_second_in_pair())
+            || (a.is_second_in_pair() && b.is_first_in_pair()))
+        && a.mate_rname() == b.rname
+        && a.pnext == b.pos
+        && b.mate_rname() == a.rname
+        && b.pnext == a.pos
+}
+
+/// Split a read group into its alignments, as htseq-count pairs them: the two mates of a paired
+/// alignment form one fragment; any other aligned record (single-end, mate unmapped, or a mate
+/// that cannot be matched) is a fragment on its own. Unaligned records are dropped.
+fn gff_fragments(samlines: &[SamLine]) -> Vec<Vec<&SamLine>> {
+    let aligned: Vec<&SamLine> = samlines.iter().filter(|s| s.is_aligned()).collect();
+    let mut used = vec![false; aligned.len()];
+    let mut fragments = Vec::new();
+    for i in 0..aligned.len() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let mut frag = vec![aligned[i]];
+        if aligned[i].is_paired() && !aligned[i].is_mate_unmapped() {
+            if let Some(j) =
+                (i + 1..aligned.len()).find(|&j| !used[j] && are_mates(aligned[i], aligned[j]))
+            {
+                used[j] = true;
+                frag.push(aligned[j]);
+            }
+        }
+        fragments.push(frag);
+    }
+    fragments
+}
+
+/// Annotate a read group against the GFF interval map (htseq-count's algorithm), appending the
 /// matching feature indices to `out`.
-fn annotate_sam_gff(
+///
+/// Each alignment of the group (both mates of a pair together, see [`gff_fragments`]) is placed on
+/// the reference by the `M`/`=`/`X` blocks of its CIGAR ([`SamLine::match_blocks`]). Every reference
+/// position in those blocks has a set of features (on a matching strand) covering it; `union`
+/// takes the union of those sets, `intersection_strict` their intersection, and
+/// `intersection_non_empty` the intersection of the non-empty ones. As in htseq-count, the second
+/// read of a pair counts as being on the strand opposite to the one it aligns to, so that both
+/// mates take the strand of the fragment. The features of the group are those of all its
+/// alignments.
+fn annotate_gff_group(
     opts: &CountOpts,
     intervals: &HashMap<String, Vec<GffInterval>>,
-    sr: &SamLine,
+    samlines: &[SamLine],
     out: &mut Vec<usize>,
-) {
-    let ivs = match intervals.get(&sr.rname) {
-        Some(v) => v,
-        None => return,
-    };
-    let s_start = sr.pos;
-    let s_end = s_start + sr.sam_length();
-    let line_strand = match opts.strand_mode {
-        StrandMode::Both => GffStrand::Unstranded,
-        StrandMode::Sense => {
-            if sr.is_positive() {
-                GffStrand::Pos
-            } else {
-                GffStrand::Neg
-            }
-        }
-        StrandMode::Antisense => {
-            if sr.is_positive() {
+) -> NgResult<()> {
+    for fragment in gff_fragments(samlines) {
+        let mut blocks: Vec<(&[GffInterval], i64, i64, GffStrand)> = Vec::new();
+        for sr in fragment {
+            let ivs = intervals.get(&sr.rname).map(Vec::as_slice).unwrap_or(&[]);
+            let mut read_strand = if sr.is_negative() {
                 GffStrand::Neg
             } else {
                 GffStrand::Pos
+            };
+            if sr.is_paired() && sr.is_second_in_pair() {
+                read_strand = invert_strand(read_strand);
+            }
+            let strand = match opts.strand_mode {
+                StrandMode::Both => GffStrand::Unstranded,
+                StrandMode::Sense => read_strand,
+                StrandMode::Antisense => invert_strand(read_strand),
+            };
+            for (start, end) in sr.match_blocks()? {
+                blocks.push((ivs, start, end, strand));
             }
         }
-    };
-    match opts.intersect_mode {
-        IntersectMode::Union => {
-            for iv in ivs {
-                if iv.start < s_end && s_start < iv.end && match_strand(line_strand, iv.strand) {
-                    out.push(iv.feature);
-                }
+        if opts.intersect_mode == IntersectMode::Union {
+            for &(ivs, start, end, strand) in &blocks {
+                out.extend(
+                    ivs.iter()
+                        .filter(|iv| {
+                            iv.start < end && start < iv.end && match_strand(strand, iv.strand)
+                        })
+                        .map(|iv| iv.feature),
+                );
             }
+            continue;
         }
-        IntersectMode::Strict => {
-            let mut seen: Vec<usize> = Vec::new();
-            for iv in ivs {
-                if iv.start < s_end
-                    && s_start < iv.end
-                    && match_strand(line_strand, iv.strand)
-                    && s_start >= iv.start
-                    && s_end <= iv.end
-                    && !seen.contains(&iv.feature)
-                {
-                    seen.push(iv.feature);
-                    out.push(iv.feature);
-                }
-            }
-        }
-        IntersectMode::NonEmpty => {
-            if s_end <= s_start {
-                return;
-            }
+        let skip_empty = opts.intersect_mode == IntersectMode::NonEmpty;
+        // The intersection so far (sorted, distinct); `None` until a position is taken into account.
+        let mut acc: Option<Vec<usize>> = None;
+        'blocks: for &(ivs, start, end, strand) in &blocks {
             let candidates: Vec<&GffInterval> = ivs
                 .iter()
-                .filter(|iv| {
-                    iv.start < s_end && s_start < iv.end && match_strand(line_strand, iv.strand)
-                })
+                .filter(|iv| iv.start < end && start < iv.end && match_strand(strand, iv.strand))
                 .collect();
-            // For each base in [s_start, s_end), the features covering it; intersect the
-            // non-empty per-base sets.
-            let mut acc: Option<Vec<usize>> = None;
-            for b in s_start..s_end {
-                let hits: Vec<usize> = candidates
+            // The feature set is constant between consecutive interval boundaries, so evaluate it
+            // once per such segment rather than once per base.
+            let mut bounds = vec![start, end];
+            for iv in &candidates {
+                bounds.extend(
+                    [iv.start, iv.end]
+                        .into_iter()
+                        .filter(|&b| start < b && b < end),
+                );
+            }
+            bounds.sort_unstable();
+            bounds.dedup();
+            for seg in bounds.windows(2) {
+                let at = seg[0];
+                let mut here: Vec<usize> = candidates
                     .iter()
-                    .filter(|iv| iv.start <= b && b < iv.end)
+                    .filter(|iv| iv.start <= at && at < iv.end)
                     .map(|iv| iv.feature)
                     .collect();
-                if hits.is_empty() {
+                if here.is_empty() && skip_empty {
                     continue;
                 }
-                acc = Some(match acc {
-                    None => hits,
-                    Some(prev) => prev.into_iter().filter(|x| hits.contains(x)).collect(),
-                });
-            }
-            if let Some(features) = acc {
-                let mut seen: Vec<usize> = Vec::new();
-                for f in features {
-                    if !seen.contains(&f) {
-                        seen.push(f);
-                        out.push(f);
-                    }
+                here.sort_unstable();
+                here.dedup();
+                let next = match acc {
+                    None => here,
+                    Some(prev) => prev
+                        .into_iter()
+                        .filter(|f| here.binary_search(f).is_ok())
+                        .collect(),
+                };
+                // An intersection can only shrink: once empty, the fragment has no features.
+                let done = next.is_empty();
+                acc = Some(next);
+                if done {
+                    break 'blocks;
                 }
             }
         }
+        if let Some(features) = acc {
+            out.extend(features);
+        }
     }
+    Ok(())
 }
 
 /// Run the full count for one mapped read set, returning the TSV content.
@@ -1168,6 +1224,141 @@ mod tests {
             ann.annotate_read_group(&opts, &read).unwrap().idxs,
             vec![1, 2]
         );
+    }
+
+    /// A record with an explicit CIGAR, sequence length, and mate (`RNEXT`/`PNEXT`).
+    fn aln(name: &str, flag: i64, pos: i64, cigar: &str, seq: &str, pnext: i64) -> SamLine {
+        SamLine {
+            qname: name.into(),
+            cigar: cigar.into(),
+            seq: seq.into(),
+            rnext: if pnext > 0 { "=".into() } else { "*".into() },
+            pnext,
+            ..sl("c", pos, flag, 0)
+        }
+    }
+
+    fn gff_annotator(gff: &str) -> Annotator {
+        let lines: Vec<gff::GffLine> = gff
+            .lines()
+            .map(gff::read_gff_line)
+            .collect::<NgResult<_>>()
+            .unwrap();
+        build_gff_annotator(&lines, "gene", &None, true)
+    }
+
+    /// [`gff1_annotator`]'s genes, on reference `c`.
+    fn gff1_on_c() -> Annotator {
+        gff_annotator(
+            "c\tt\tgene\t100\t400\t.\t+\t.\tID=Gene100\n\
+             c\tt\tgene\t300\t600\t.\t+\t.\tID=Gene300\n",
+        )
+    }
+
+    fn gff_idxs(ann: &Annotator, opts: &CountOpts, group: &[SamLine]) -> Vec<usize> {
+        ann.annotate_read_group(opts, group).unwrap().idxs
+    }
+
+    // The review's reproduction: a read at 1 with CIGAR `2M5D2M` (4 bases of sequence) covers
+    // reference positions 1-2 and 8-9, so it overlaps a gene at 8-9.
+    #[test]
+    fn gff_deletion_is_a_gap_between_blocks() {
+        let ann = gff_annotator("c\tt\tgene\t8\t9\t.\t+\t.\tID=g\n");
+        let mut opts = base_opts(AnnotationMode::Gff(String::new()));
+        let read = [aln("r", 0, 1, "2M5D2M", "ACGT", 0)];
+        assert_eq!(gff_idxs(&ann, &opts, &read), vec![1]);
+        // The deleted positions themselves are not covered: strict mode needs every covered
+        // position in the gene, and positions 1-2 are not.
+        opts.intersect_mode = IntersectMode::Strict;
+        assert_eq!(gff_idxs(&ann, &opts, &read), vec![0]);
+        opts.intersect_mode = IntersectMode::NonEmpty;
+        assert_eq!(gff_idxs(&ann, &opts, &read), vec![1]);
+    }
+
+    // Soft-clipped bases are part of `SEQ` but cover no reference positions.
+    #[test]
+    fn gff_soft_clip_takes_no_reference_positions() {
+        let ann = gff1_on_c();
+        let opts = base_opts(AnnotationMode::Gff(String::new()));
+        // 250..280 is in Gene100 only; counting the 60 clipped bases would reach Gene300 (300..).
+        let read = [aln("r", 0, 250, "30M60S", &"A".repeat(90), 0)];
+        assert_eq!(gff_idxs(&ann, &opts, &read), vec![1]);
+        // A record without sequence is still placed by its CIGAR.
+        let noseq = [aln("r", 0, 280, "35M", "*", 0)];
+        assert_eq!(gff_idxs(&ann, &opts, &noseq), vec![1, 2]);
+    }
+
+    // `intersection_strict` works on feature identity: a read spanning two abutting intervals of
+    // the same feature is counted for it.
+    #[test]
+    fn gff_strict_spans_intervals_of_one_feature() {
+        let ann = gff_annotator(
+            "c\tt\tgene\t401\t450\t.\t-\t.\tID=g\n\
+             c\tt\tgene\t451\t500\t.\t-\t.\tID=g\n",
+        );
+        let mut opts = base_opts(AnnotationMode::Gff(String::new()));
+        opts.intersect_mode = IntersectMode::Strict;
+        let read = [aln("r", 16, 436, "30M", &"A".repeat(30), 0)];
+        assert_eq!(gff_idxs(&ann, &opts, &read), vec![1]);
+    }
+
+    // Unmapped records are not counted, even when placed at a mapped mate's position.
+    #[test]
+    fn gff_ignores_unmapped_records() {
+        let ann = gff1_on_c();
+        let opts = base_opts(AnnotationMode::Gff(String::new()));
+        let read = [aln("r", 4, 200, "*", &"A".repeat(30), 0)];
+        assert_eq!(gff_idxs(&ann, &opts, &read), vec![0]);
+    }
+
+    // The mates of a pair are one fragment: the intersection modes intersect across both, and the
+    // second mate takes the strand opposite to the one it aligns to (the fragment's strand).
+    #[test]
+    fn gff_pairs_are_evaluated_together() {
+        let ann = gff_annotator(
+            "c\tt\tgene\t101\t200\t.\t+\t.\tID=a\n\
+             c\tt\tgene\t601\t700\t.\t+\t.\tID=d\n\
+             c\tt\tgene\t401\t500\t.\t-\t.\tID=c\n",
+        );
+        let seq = "A".repeat(50);
+        // Sorted headers: a=1, c=2, d=3.
+        let split = [
+            aln("p", 99, 111, "50M", &seq, 611),
+            aln("p", 147, 611, "50M", &seq, 111),
+        ];
+        let mut opts = base_opts(AnnotationMode::Gff(String::new()));
+        assert_eq!(gff_idxs(&ann, &opts, &split), vec![1, 3]);
+        opts.intersect_mode = IntersectMode::NonEmpty;
+        assert_eq!(gff_idxs(&ann, &opts, &split), vec![0]);
+        opts.intersect_mode = IntersectMode::Strict;
+        assert_eq!(gff_idxs(&ann, &opts, &split), vec![0]);
+
+        // A forward fragment (mate 1 on `+`, mate 2 on `-`) over a `-` gene: antisense, so not
+        // counted with `sense`, although mate 2 on its own aligns to the gene's strand.
+        let pair = [
+            aln("q", 99, 421, "50M", &seq, 461),
+            aln("q", 147, 461, "50M", &seq, 421),
+        ];
+        let mut opts = base_opts(AnnotationMode::Gff(String::new()));
+        opts.strand_mode = StrandMode::Sense;
+        assert_eq!(gff_idxs(&ann, &opts, &pair), vec![0]);
+        opts.strand_mode = StrandMode::Antisense;
+        assert_eq!(gff_idxs(&ann, &opts, &pair), vec![2]);
+    }
+
+    // Different alignments of a multi-mapper are separate fragments, each evaluated on its own;
+    // the read group gets the features of all of them.
+    #[test]
+    fn gff_alignments_of_a_read_are_evaluated_separately() {
+        let ann = gff1_on_c();
+        let mut opts = base_opts(AnnotationMode::Gff(String::new()));
+        opts.intersect_mode = IntersectMode::Strict;
+        let seq = "A".repeat(30);
+        let group = [
+            aln("r", 0, 150, "30M", &seq, 0),
+            aln("r", 256, 500, "30M", &seq, 0),
+        ];
+        assert_eq!(gff_idxs(&ann, &opts, &group), vec![1, 2]);
     }
 
     #[test]

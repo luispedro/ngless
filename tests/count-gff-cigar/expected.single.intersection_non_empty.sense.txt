@@ -1,0 +1,6 @@
+	single.sam
+gA	2
+gB	0
+gC	1
+gD	3
+gE	2

@@ -58,6 +58,25 @@ impl SamLine {
         !self.is_negative()
     }
 
+    /// SAM flag bit 0x1: the read is one of a pair.
+    pub fn is_paired(&self) -> bool {
+        self.flag & 0x1 != 0
+    }
+
+    /// SAM flag bit 0x8: the read's mate is unmapped.
+    pub fn is_mate_unmapped(&self) -> bool {
+        self.flag & 0x8 != 0
+    }
+
+    /// The reference the mate aligns to (`RNEXT`, with `=` resolved to `RNAME`).
+    pub fn mate_rname(&self) -> &str {
+        if self.rnext == "=" {
+            &self.rname
+        } else {
+            &self.rnext
+        }
+    }
+
     /// SAM flag bit 0x40 (mirrors `isFirstInPair`).
     pub fn is_first_in_pair(&self) -> bool {
         self.flag & 0x40 != 0
@@ -88,6 +107,44 @@ impl SamLine {
     /// `include_i`). Soft/hard clips never count here. Mirrors `matchSize includeI`.
     pub fn match_size(&self, include_i: bool) -> NgResult<i64> {
         match_size_cigar(include_i, false, &self.cigar)
+    }
+
+    /// The reference positions the alignment's `M`/`=`/`X` operations cover, as half-open
+    /// `[start, end)` blocks in `POS` (1-based) coordinates, in order (this is how htseq-count
+    /// places a read on the reference). Clips (`S`/`H`), insertions (`I`) and padding (`P`) take
+    /// no reference positions; deletions (`D`) and skipped regions (`N`) are gaps between blocks.
+    /// Zero-length operations add no block, and a `*` CIGAR (no alignment) has none.
+    pub fn match_blocks(&self) -> NgResult<Vec<(i64, i64)>> {
+        let err = || {
+            NgError::new(
+                NgErrorType::DataError,
+                format!(
+                    "Could not place the alignment of read '{}' (position {}, CIGAR '{}') on the \
+                     reference",
+                    self.qname, self.pos, self.cigar
+                ),
+            )
+        };
+        let mut blocks = Vec::new();
+        if self.cigar == "*" {
+            return Ok(blocks);
+        }
+        let mut at = self.pos;
+        for run in cigar_ops(&self.cigar) {
+            let (n, code) = run.ok_or_else(err)?;
+            match code {
+                b'M' | b'=' | b'X' => {
+                    let end = at.checked_add(n).ok_or_else(err)?;
+                    if n > 0 {
+                        blocks.push((at, end));
+                    }
+                    at = end;
+                }
+                b'D' | b'N' => at = at.checked_add(n).ok_or_else(err)?,
+                _ => {}
+            }
+        }
+        Ok(blocks)
     }
 
     /// `matchIdentity`: `(matchSize - NM) / matchSize`. Errors if the `NM` tag is missing.
@@ -1143,6 +1200,26 @@ mod tests {
         // The full i64 range is accepted.
         let l = parse_sam_line("r\t0\tg\t1\t60\t*\t*\t0\t-9223372036854775808\t*\t*").unwrap();
         assert_eq!(l.tlen, i64::MIN);
+    }
+
+    #[test]
+    fn match_blocks_follow_reference_consuming_operations() {
+        let blocks = |pos: i64, cigar: &str| {
+            let l = parse_sam_line(&format!("r\t0\tg\t{pos}\t60\t{cigar}\t*\t0\t0\t*\t*")).unwrap();
+            l.match_blocks().unwrap()
+        };
+        assert_eq!(blocks(10, "5M"), vec![(10, 15)]);
+        assert_eq!(blocks(1, "2M5D2M"), vec![(1, 3), (8, 10)]);
+        assert_eq!(blocks(100, "3S4M2I4M7H"), vec![(100, 104), (104, 108)]);
+        assert_eq!(blocks(100, "10M200N10M"), vec![(100, 110), (310, 320)]);
+        assert_eq!(blocks(5, "2=1X0M2P3="), vec![(5, 7), (7, 8), (8, 11)]);
+        assert_eq!(blocks(5, "*"), Vec::<(i64, i64)>::new());
+        let overflow = parse_sam_line(&format!(
+            "r\t0\tg\t{}\t60\t10M\t*\t0\t0\t*\t*",
+            i64::MAX - 1
+        ))
+        .unwrap();
+        assert!(overflow.match_blocks().is_err());
     }
 
     #[test]

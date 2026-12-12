@@ -1,0 +1,7 @@
+##gff-version 3
+c	test	gene	101	200	.	+	.	ID=gA
+c	test	gene	181	300	.	+	.	ID=gB
+c	test	gene	401	450	.	-	.	ID=gC
+c	test	gene	451	500	.	-	.	ID=gC
+c	test	gene	601	700	.	+	.	ID=gD
+c	test	gene	801	900	.	-	.	ID=gE

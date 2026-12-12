@@ -612,6 +612,8 @@ will look for the ``"ID"`` or ``"gene_id"`` attributes.
 Possible values for ``mode`` are ``{union}``, ``{intersection_non_empty}`` and
 ``{intersection_strict}`` (default: ``{union}``). For every position of a mapped read,
 collect all features into a set. These sets of features are then handled in different modes.
+These modes are the same as those of `htseq-count
+<https://htseq.readthedocs.io/en/latest/htseqcount.html>`__.
 
 -  ``{union}`` the union of all the sets. A read is counted for every feature it overlaps.
 -  ``{intersection_non_empty}`` the intersection of all non-empty sets. A read is only counted for features it exclusively overlaps, even if partially.
@@ -638,6 +640,19 @@ Consider the following illustration of the effect of different ``mode`` options:
     Read_2     A & B                       -                    -
     Read_3     B & C                   B & C                B & C
 
+The positions of a read are the reference positions its alignment matches
+(``M``, ``=``, and ``X`` in the CIGAR string). Clipped bases and insertions are
+not on the reference, so they do not count. Deletions and skipped regions
+(``D`` and ``N``, such as introns) are gaps: they do not count either. With
+paired-end reads, both mates of an alignment are handled together: their
+positions form one set of positions, so that, for example, with
+``{intersection_strict}``, both mates must be within the feature(s). The
+positions of an alignment do not have to be within a single GFF line:
+``{intersection_strict}`` counts a read covering two adjacent lines with the
+same feature identifier for that feature. When a read maps to several
+locations, each alignment is handled separately and the read is assigned the
+features of all of them (see ``multiple`` below).
+
 How to handle multiple mappers (inserts which have more than one "hit" in the
 reference) is defined by the ``multiple`` argument:
 
@@ -654,7 +669,9 @@ determines which strands should be considered:
 - ``{antisense}``: a read has to map to the **opposite** strand to be considered overlapping.
 
 If you have strand-specific data, then ``{sense}`` is probably appropriate, but
-with some protocols ``{antisense}`` is actually the correct version.
+with some protocols ``{antisense}`` is actually the correct version. With
+paired-end reads, the strand is that of the first mate: the second mate counts as
+mapping to the strand opposite to the one it aligns to (as in htseq-count).
 
 The following illustration exemplifies how counting would be performed.
 

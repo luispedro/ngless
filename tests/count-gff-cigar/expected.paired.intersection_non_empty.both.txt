@@ -1,0 +1,6 @@
+	paired.sam
+gA	1
+gB	1
+gC	1
+gD	1
+gE	1

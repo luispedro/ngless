@@ -290,6 +290,10 @@ legitimately carries several annotations.
 - `{intersection_non_empty}` — a read counts only for features it *exclusively* overlaps, even partially
 - `{intersection_strict}` — a read counts only if the whole read overlaps the same feature(s)
 
+These are htseq-count's modes: the read's positions are its aligned (`M`/`=`/`X`) reference
+positions, and both mates of a pair are considered together. With `sense={sense}`, a pair has the
+strand of its first mate.
+
 #### `normalization`
 
 - `{raw}` (default) — no normalization

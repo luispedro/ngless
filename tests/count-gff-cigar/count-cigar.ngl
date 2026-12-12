@@ -1,0 +1,23 @@
+ngless '1.6'
+
+single = samfile('single.sam')
+paired = samfile('paired.sam')
+
+write(count(single, gff_file='features.gff', features=['gene'], mode={union}, sense={both}, multiple={all1}, include_minus1=False), ofile='output.single.union.both.txt')
+write(count(single, gff_file='features.gff', features=['gene'], mode={union}, sense={sense}, multiple={all1}, include_minus1=False), ofile='output.single.union.sense.txt')
+write(count(single, gff_file='features.gff', features=['gene'], mode={union}, sense={antisense}, multiple={all1}, include_minus1=False), ofile='output.single.union.antisense.txt')
+write(count(single, gff_file='features.gff', features=['gene'], mode={intersection_strict}, sense={both}, multiple={all1}, include_minus1=False), ofile='output.single.intersection_strict.both.txt')
+write(count(single, gff_file='features.gff', features=['gene'], mode={intersection_strict}, sense={sense}, multiple={all1}, include_minus1=False), ofile='output.single.intersection_strict.sense.txt')
+write(count(single, gff_file='features.gff', features=['gene'], mode={intersection_strict}, sense={antisense}, multiple={all1}, include_minus1=False), ofile='output.single.intersection_strict.antisense.txt')
+write(count(single, gff_file='features.gff', features=['gene'], mode={intersection_non_empty}, sense={both}, multiple={all1}, include_minus1=False), ofile='output.single.intersection_non_empty.both.txt')
+write(count(single, gff_file='features.gff', features=['gene'], mode={intersection_non_empty}, sense={sense}, multiple={all1}, include_minus1=False), ofile='output.single.intersection_non_empty.sense.txt')
+write(count(single, gff_file='features.gff', features=['gene'], mode={intersection_non_empty}, sense={antisense}, multiple={all1}, include_minus1=False), ofile='output.single.intersection_non_empty.antisense.txt')
+write(count(paired, gff_file='features.gff', features=['gene'], mode={union}, sense={both}, multiple={all1}, include_minus1=False), ofile='output.paired.union.both.txt')
+write(count(paired, gff_file='features.gff', features=['gene'], mode={union}, sense={sense}, multiple={all1}, include_minus1=False), ofile='output.paired.union.sense.txt')
+write(count(paired, gff_file='features.gff', features=['gene'], mode={union}, sense={antisense}, multiple={all1}, include_minus1=False), ofile='output.paired.union.antisense.txt')
+write(count(paired, gff_file='features.gff', features=['gene'], mode={intersection_strict}, sense={both}, multiple={all1}, include_minus1=False), ofile='output.paired.intersection_strict.both.txt')
+write(count(paired, gff_file='features.gff', features=['gene'], mode={intersection_strict}, sense={sense}, multiple={all1}, include_minus1=False), ofile='output.paired.intersection_strict.sense.txt')
+write(count(paired, gff_file='features.gff', features=['gene'], mode={intersection_strict}, sense={antisense}, multiple={all1}, include_minus1=False), ofile='output.paired.intersection_strict.antisense.txt')
+write(count(paired, gff_file='features.gff', features=['gene'], mode={intersection_non_empty}, sense={both}, multiple={all1}, include_minus1=False), ofile='output.paired.intersection_non_empty.both.txt')
+write(count(paired, gff_file='features.gff', features=['gene'], mode={intersection_non_empty}, sense={sense}, multiple={all1}, include_minus1=False), ofile='output.paired.intersection_non_empty.sense.txt')
+write(count(paired, gff_file='features.gff', features=['gene'], mode={intersection_non_empty}, sense={antisense}, multiple={all1}, include_minus1=False), ofile='output.paired.intersection_non_empty.antisense.txt')

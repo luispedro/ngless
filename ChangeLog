@@ -10,6 +10,16 @@ Unreleased
 	directory already had an `index.html`, the report was not written, so it
 	silently kept showing the first run's script and QC statistics. The
 	`index.html` is now written last, after the other report files.
+	* `count()` with a GFF file places reads on the reference using their
+	CIGAR strings, as htseq-count does. Previously, a read was taken to
+	cover as many reference positions as its sequence has bases, starting at
+	its first aligned position, so reads with clipped bases, insertions,
+	deletions, or skipped regions were counted against the wrong features.
+	Also, the mates of a pair are now handled together in the `{intersection_*}`
+	modes, the second mate counts on the strand opposite to its alignment
+	(so that `sense={sense}` works with paired-end reads), unmapped records
+	are ignored, and `{intersection_strict}` counts reads spanning several
+	GFF lines of the same feature.
 	* `count()` with `normalization={scaled}` or `{fpkm}` reports zero counts
 	when no read is assigned to any feature (empty or all-unmapped input).
 	Previously, the counts came out as NaN and the rows were silently

@@ -103,6 +103,31 @@ declare `ngless "1.6"` to run.
   always failed at runtime, but a script with one of them in a branch that was
   never executed used to run.
 - The deprecated `strand` argument to `count()` was removed (use `sense`).
+- `count()` with a `gff_file` follows htseq-count (since NGLess 1.7). Before:
+  - A read was taken to cover as many reference positions as its sequence has
+    bases, starting at its alignment position. Soft-clipped bases and
+    insertions moved the end of the read too far (so reads could be counted for
+    a neighbouring feature), and deletions and skipped regions moved it too
+    short (so reads could be missed). Now, a read covers the reference positions
+    its CIGAR string aligns (`M`, `=` and `X`); deletions and skipped regions
+    are gaps. Records without a sequence (`SEQ` of `*`, as mappers often
+    report secondary alignments) were treated as covering a single point.
+  - With paired-end reads, each mate was considered on its own strand, so a
+    pair overlapping a feature on either strand was counted with
+    `sense={sense}` (and `{antisense}`). Now, the second mate counts on the
+    strand opposite to the one it aligns to, so both mates carry the strand of
+    the first mate (as in htseq-count and featureCounts).
+  - With the `{intersection_non_empty}` and `{intersection_strict}` modes, the
+    feature sets of the two mates were computed separately and combined. Now,
+    the positions of both mates are handled together, as documented.
+  - `{intersection_strict}` only counted a read that was within a single GFF
+    line. Now, as documented, it counts it for every feature covering all its
+    positions, even if they are spread over several lines with the same
+    identifier.
+  - An unmapped record placed at its mate's position (as mappers report them)
+    was counted as if it were aligned there.
+
+  Counts using `features=['seqname']` or a `functional_map` are not affected.
 - Packaged module references are installed in `References/<name>-<name-version>`
   (since NGLess 1.7), instead of `References/<name>`, and must contain the
   annotation files their `module.yaml` declares. Before, `name-version` was

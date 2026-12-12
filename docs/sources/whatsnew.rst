@@ -42,6 +42,15 @@ stream it instead.
   (previously, one system call per line). On 2 million read pairs with ``-j8``,
   bwa went from 93 to 86 seconds and minimap2 from 38 to 33 seconds.
 
+**GFF counting:** ``count`` with a ``gff_file`` now places each read on the
+reference using its alignment (CIGAR string), and handles the ``mode`` and
+``sense`` options as htseq-count does. Previously, reads with clipped bases,
+insertions, deletions or skipped regions could be counted against the wrong
+features (soft clipping is common at the ends of contigs). With paired-end data,
+``sense={sense}`` (and ``{antisense}``) now selects pairs by the strand of the
+first mate: before, a pair was counted for features on either strand. See
+:doc:`backwards`.
+
 **Functional profiles:** ``count`` with a ``functional_map`` (such as the KEGG
 or eggNOG features of a gene catalog) now normalizes by gene length per gene,
 as MOCAT does: a feature's ``{normed}`` value is the sum, over its genes, of
