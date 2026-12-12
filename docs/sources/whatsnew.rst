@@ -91,6 +91,15 @@ place. An interrupted or failed download no longer leaves a partial reference
 that later runs would use as if it were complete, and several NGLess processes
 can download different modules at the same time without interfering.
 
+**Fixes:**
+
+* When two variables shared the same files (for example, after ``y = x`` or
+  ``g = group([x], name='s')``), writing one of them could move the files away,
+  so writing the other one afterwards failed with "No such file or directory".
+* The final ``write`` of a variable that was reassigned after loading (as in
+  ``input = preprocess(input) ...``) now moves the temporary files into place
+  instead of copying them.
+
 Version 1.6.2
 -------------
 

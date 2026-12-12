@@ -703,11 +703,19 @@ fn rewrite_preprocess_input_qc(v: &Variable, body: &mut [(usize, Expression)], s
 /// the interpreter it may **move** (rename) the intermediate temp file backing the variable to the
 /// output instead of copying it, since the value will never be read again.
 ///
-/// Variables bound to an original input file (`fastq`/`paired`/`samfile`) — or to an alias of such a
-/// variable — are *blocked*: their backing files are the user's inputs, not movable temporaries, so
-/// they must always be copied. (The interpreter applies a second, runtime guard: it only moves a
-/// file it actually created as a temporary, so an incorrectly-injected `__can_move` can never clobber
-/// a user file.)
+/// Liveness is tracked by variable *name*, so a variable whose files may also back another value is
+/// *blocked* (never moved):
+/// - a variable bound to an original input file (`fastq`/`paired`/`samfile`): its files are the
+///   user's inputs, not movable temporaries;
+/// - a variable that shares its files with another one: both sides of `y = x`, and of any
+///   assignment whose right-hand side reads `x` other than through a function known to write fresh
+///   files (see [`sharing_vars`]), e.g. `g = group([x], name='s')`. Moving `x` would otherwise
+///   break `y` (or the reverse).
+///
+/// A top-level assignment of a fresh value (e.g. `input = preprocess(input) ...`) unblocks the name,
+/// as it is now backed by new files. (The interpreter applies a second, runtime guard: it only moves
+/// a file it actually created as a temporary, so an incorrectly-injected `__can_move` can never
+/// clobber a user file.)
 pub fn write_to_move(body: &mut [(usize, Expression)]) {
     let mut blocked: Vec<Variable> = Vec::new();
     for i in 0..body.len() {
@@ -719,21 +727,106 @@ pub fn write_to_move(body: &mut [(usize, Expression)]) {
             .filter(|v| !body[i + 1..].iter().any(|(_, e)| is_var_used1(v, e)))
             .collect();
         add_move(&to_remove, &mut body[i].1);
+        update_blocked(&body[i].1, &mut blocked);
+    }
+}
 
-        // Extend the blocked set from this statement (mirrors `blockhere`).
-        if let Expression::Assignment(var, rhs) = &body[i].1 {
-            let block = match rhs.as_ref() {
-                Expression::FunctionCall(FuncName(fname), _, _, _) => {
-                    matches!(fname.as_str(), "fastq" | "paired" | "samfile")
-                }
-                Expression::Lookup(_, prev) => blocked.contains(prev),
-                _ => false,
-            };
-            if block {
-                blocked.push(var.clone());
-            }
+/// Builtins whose result never shares files with their arguments: they write new temporary files
+/// (or return no files at all). Reading a variable through one of these does not alias it.
+const FRESH_OUTPUT_FUNCTIONS: &[&str] = &[
+    "preprocess",
+    "map",
+    "select",
+    "samtools_sort",
+    "samtools_view",
+    "unique",
+    "count",
+    "qcstats",
+    "mapstats",
+];
+
+/// Update the set of never-moved variables (see [`write_to_move`]) with one top-level statement.
+fn update_blocked(stmt: &Expression, blocked: &mut Vec<Variable>) {
+    if let Expression::Assignment(var, rhs) = stmt {
+        if !is_input_loader_call(rhs) && sharing_vars(rhs).is_empty() {
+            blocked.retain(|v| v != var);
         }
     }
+    let mut block = |v: &Variable| {
+        if !blocked.contains(v) {
+            blocked.push(v.clone());
+        }
+    };
+    for_each_assignment(stmt, &mut |var, rhs| {
+        let shared = sharing_vars(rhs);
+        if is_input_loader_call(rhs) || !shared.is_empty() {
+            block(var);
+        }
+        shared.iter().for_each(&mut block);
+    });
+}
+
+/// Whether `e` is a call to a loader whose files are the user's input files.
+fn is_input_loader_call(e: &Expression) -> bool {
+    matches!(e, Expression::FunctionCall(FuncName(f), _, _, _)
+        if matches!(f.as_str(), "fastq" | "paired" | "samfile"))
+}
+
+/// Call `f(var, rhs)` for each assignment in a top-level statement, including those nested in
+/// `if`/`else` branches, but not those in function blocks (`preprocess ... using |read|:`), which
+/// assign per-read variables.
+fn for_each_assignment(e: &Expression, f: &mut dyn FnMut(&Variable, &Expression)) {
+    match e {
+        Expression::Assignment(v, rhs) => f(v, rhs),
+        Expression::Sequence(es) => es.iter().for_each(|c| for_each_assignment(c, f)),
+        Expression::Condition(_, t, fe) => {
+            for_each_assignment(t, f);
+            for_each_assignment(fe, f);
+        }
+        _ => {}
+    }
+}
+
+/// The variables whose files the value of `e` may share: every variable `e` reads, except inside
+/// calls to [`FRESH_OUTPUT_FUNCTIONS`]. Deliberately conservative: a variable wrongly reported here
+/// is only copied instead of moved.
+fn sharing_vars(e: &Expression) -> Vec<Variable> {
+    fn walk(e: &Expression, out: &mut Vec<Variable>) {
+        match e {
+            Expression::Lookup(_, v) => out.push(v.clone()),
+            Expression::FunctionCall(FuncName(f), _, _, _)
+                if FRESH_OUTPUT_FUNCTIONS.contains(&f.as_str()) => {}
+            Expression::FunctionCall(_, arg, args, _) => {
+                walk(arg, out);
+                args.iter().for_each(|(_, v)| walk(v, out));
+            }
+            Expression::MethodCall(_, obj, arg, args) => {
+                walk(obj, out);
+                if let Some(a) = arg {
+                    walk(a, out);
+                }
+                args.iter().for_each(|(_, v)| walk(v, out));
+            }
+            Expression::ListExpression(es) | Expression::Sequence(es) => {
+                es.iter().for_each(|c| walk(c, out))
+            }
+            Expression::UnaryOp(_, a) | Expression::Assignment(_, a) => walk(a, out),
+            Expression::BinaryOp(_, a, b) => {
+                walk(a, out);
+                walk(b, out);
+            }
+            Expression::Condition(c, t, fe) => {
+                walk(c, out);
+                walk(t, out);
+                walk(fe, out);
+            }
+            Expression::IndexExpression(a, _) => walk(a, out),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(e, &mut out);
+    out
 }
 
 /// `ifLenDiscardSpecial` (mirrors `Transform.hs`): special-cases the common preprocess idiom
@@ -1904,6 +1997,98 @@ mod tests {
         ];
         write_to_move(&mut body);
         assert!(has_can_move(&body[1].1));
+    }
+
+    fn write_to(v: &str, ofile: &str) -> Expression {
+        call(
+            "write",
+            lookup(v),
+            vec![("ofile", Expression::ConstStr(ofile.to_string()))],
+        )
+    }
+
+    #[test]
+    fn write_to_move_blocks_aliases() {
+        // y = x: x and y share files, so neither write may move them.
+        let mut body = vec![
+            (1, assign("x", call("preprocess", lookup("input"), vec![]))),
+            (2, assign("y", lookup("x"))),
+            (3, write_to("x", "a.fq")),
+            (4, write_to("y", "b.fq")),
+        ];
+        write_to_move(&mut body);
+        assert!(!has_can_move(&body[2].1));
+        assert!(!has_can_move(&body[3].1));
+
+        // group() returns its members' files: both the member and the group are blocked.
+        let mut body = vec![
+            (1, assign("x", call("preprocess", lookup("input"), vec![]))),
+            (
+                2,
+                assign(
+                    "g",
+                    call(
+                        "group",
+                        Expression::ListExpression(vec![lookup("x")]),
+                        vec![],
+                    ),
+                ),
+            ),
+            (3, write_to("x", "a.fq")),
+            (4, write_to("g", "g.fq")),
+        ];
+        write_to_move(&mut body);
+        assert!(!has_can_move(&body[2].1));
+        assert!(!has_can_move(&body[3].1));
+    }
+
+    #[test]
+    fn write_to_move_fresh_outputs_do_not_alias() {
+        // map() writes new files: x may still be moved by its last write.
+        let mut body = vec![
+            (1, assign("x", call("preprocess", lookup("input"), vec![]))),
+            (2, assign("m", call("map", lookup("x"), vec![]))),
+            (3, write_to("x", "a.fq")),
+            (4, write_to("m", "m.sam")),
+        ];
+        write_to_move(&mut body);
+        assert!(has_can_move(&body[2].1));
+        assert!(has_can_move(&body[3].1));
+    }
+
+    #[test]
+    fn write_to_move_unblocks_reassigned_input() {
+        // input = fastq(...) is blocked, but reassigning it to a preprocess result unblocks it.
+        let mut body = vec![
+            (
+                1,
+                assign(
+                    "input",
+                    call("fastq", Expression::ConstStr("in.fq".to_string()), vec![]),
+                ),
+            ),
+            (2, write_to("input", "copy.fq")),
+            (
+                3,
+                assign("input", call("preprocess", lookup("input"), vec![])),
+            ),
+            (4, write_to("input", "out.fq")),
+        ];
+        write_to_move(&mut body);
+        assert!(!has_can_move(&body[1].1));
+        assert!(has_can_move(&body[3].1));
+
+        // Reassigning one side of an alias unblocks only that side.
+        let mut body = vec![
+            (1, assign("x", call("preprocess", lookup("input"), vec![]))),
+            (2, assign("y", lookup("x"))),
+            (3, assign("x", call("preprocess", lookup("input"), vec![]))),
+            (4, write_to("x", "a.fq")),
+            (5, write_to("y", "b.fq")),
+        ];
+        write_to_move(&mut body);
+        assert!(has_can_move(&body[3].1));
+        assert!(!has_can_move(&body[4].1));
     }
 
     /// The `__final_output_name` injected into the `x = preprocess(...)` statement `e`, if any.

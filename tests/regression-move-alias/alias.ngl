@@ -1,0 +1,8 @@
+ngless '1.6'
+# `kept` and `alias` share the same temporary file. `kept` is not used after its write, but the
+# write must not move that file away: `alias` is written afterwards.
+mapped = samfile('input.sam')
+kept = select(mapped, keep_if=[{mapped}])
+alias = kept
+write(kept, ofile='output.kept.sam')
+write(alias, ofile='output.alias.sam')

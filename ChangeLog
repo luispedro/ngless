@@ -23,6 +23,13 @@ Unreleased
 	length of all the feature's genes (including those with no reads) and
 	`dist1` weighted multi-mappers by raw counts. Normalizing now fails if a
 	gene with reads has no @SQ length. GFF and seqname counts are unchanged.
+	* Fix `write()` of a value that shares its files with another variable (e.g.,
+	after `y = x` or `g = group([x], ...)`): the write could move the shared
+	temporary file into place, so a later use of the other variable failed with
+	"No such file or directory". Such values are now copied.
+	* A variable reassigned after loading (`input = preprocess(input) ...`) can
+	now have its temporary files moved (instead of copied) by its last `write()`,
+	like any other variable.
 	* When the result of `preprocess` is only written out (a single later
 	`write()` that can move it), `preprocess` now compresses its temporary files
 	in the format of the output (e.g. gzip for `.fq.gz`) and the write renames
