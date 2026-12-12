@@ -1,0 +1,4 @@
+ngless '1.6'
+
+# A literal outside the 64-bit range is a positioned script error (it used to panic)
+x = 9223372036854775808

@@ -1,4 +1,10 @@
 Unreleased
+	* Integers are exact 64-bit values. Arithmetic that overflows (`+`, `-`,
+	`*`, unary `-`) is a script error (release builds silently wrapped
+	around); comparisons no longer round integers through doubles, so
+	`9007199254740992 == 9007199254740993` is false. An integer literal
+	that does not fit in 64 bits is a tokenization error with its position
+	(NGLess crashed).
 	* Rerunning a script replaces its HTML report directory
 	(`<script>.output_ngless`, or the `-o` directory). Previously, if the
 	directory already had an `index.html`, the report was not written, so it

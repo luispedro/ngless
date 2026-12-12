@@ -99,7 +99,9 @@ Integers are specified as decimals `[0-9]+` or as hexadecimals
 
 Integers are 64-bit signed values, so they range from -9223372036854775808
 (i.e., -2^63) to 9223372036854775807 (2^63 - 1). Doubles are
-64-bit floating point numbers.
+64-bit floating point numbers. A literal outside this range is an error (as
+the `-` is not part of the literal, the smallest value must be written as
+`-9223372036854775807 - 1`).
 
 ### Double
 
@@ -148,7 +150,9 @@ The operator `not` negates its boolean argument
 ## Binary
 
 All operators can only be applied to numeric types. Mixing integers and doubles
-returns a double. The following binary operators are used for arithmetic:
+returns a double. Arithmetic on two integers is exact: a result outside the
+64-bit integer range is an error. Comparisons are also exact, including between
+an integer and a double. The following binary operators are used for arithmetic:
 
     + - * < > >= <= == !=
 

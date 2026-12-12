@@ -85,7 +85,7 @@ deprecation warning.
 | List of X | Homogeneous list: `[1, 2, 3]` |
 
 **Operators:** `+`, `-`, `*`, `<`, `>`, `<=`, `>=`, `==`, `!=`, `</>` (path join; Strings only), `not`, `len()`
-Mixing Integer and Double in an arithmetic expression yields a Double.
+Mixing Integer and Double in an arithmetic expression yields a Double. Integers are 64-bit: overflow is an error, not a wrap-around.
 
 **Indexing:** slicing a read — `read[3:]`, `read[:10]`, `read[5:20]`, `read[:]` — and single-element
 indexing of a list — `samples[0]`. Nothing else: `read[5]` and `samples[0:2]` are validation errors. The indexed thing must be a *variable*: write

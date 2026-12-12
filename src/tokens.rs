@@ -142,7 +142,7 @@ fn next_token(lex: &mut Lexer) -> NgResult<Token> {
     if let Some(t) = double(lex) {
         return Ok(t);
     }
-    if let Some(t) = integer(lex) {
+    if let Some(t) = integer(lex)? {
         return Ok(t);
     }
     if let Some(t) = word(lex) {
@@ -312,8 +312,18 @@ fn double(lex: &mut Lexer) -> Option<Token> {
     Some(Token::Expr(Expression::ConstDouble(v)))
 }
 
-/// Hexadecimal (`0x...`) or decimal integer.
-fn integer(lex: &mut Lexer) -> Option<Token> {
+/// Hexadecimal (`0x...`) or decimal integer. A literal that does not fit in a 64-bit signed
+/// integer is an error, reported at the literal's position.
+fn integer(lex: &mut Lexer) -> NgResult<Option<Token>> {
+    let (sl, sc) = (lex.line, lex.col);
+    let too_large = |lex: &Lexer, lit: String| {
+        NgError::script(format!(
+            "Tokenization error on '{}' (line {sl}, column {sc}): integer literal {lit} is too large (integers must lie between {} and {})",
+            lex.fname,
+            i64::MIN,
+            i64::MAX
+        ))
+    };
     if lex.starts_with("0x") {
         // Need at least one hex digit after 0x.
         if matches!(lex.peek_at(2), Some(d) if d.is_ascii_hexdigit()) {
@@ -327,10 +337,11 @@ fn integer(lex: &mut Lexer) -> Option<Token> {
                     break;
                 }
             }
-            let v = i64::from_str_radix(&digits, 16).unwrap();
-            return Some(Token::Expr(Expression::ConstInt(v)));
+            let v = i64::from_str_radix(&digits, 16)
+                .map_err(|_| too_large(lex, format!("0x{digits}")))?;
+            return Ok(Some(Token::Expr(Expression::ConstInt(v))));
         }
-        return None;
+        return Ok(None);
     }
     if matches!(lex.peek(), Some(c) if c.is_ascii_digit()) {
         let mut digits = String::new();
@@ -342,10 +353,10 @@ fn integer(lex: &mut Lexer) -> Option<Token> {
                 break;
             }
         }
-        let v: i64 = digits.parse().unwrap();
-        return Some(Token::Expr(Expression::ConstInt(v)));
+        let v: i64 = digits.parse().map_err(|_| too_large(lex, digits.clone()))?;
+        return Ok(Some(Token::Expr(Expression::ConstInt(v))));
     }
-    None
+    Ok(None)
 }
 
 fn is_var_start(c: char) -> bool {
@@ -629,6 +640,28 @@ mod tests {
             toks("word_with_underscore"),
             vec![Token::Word("word_with_underscore".into())]
         );
+    }
+
+    #[test]
+    fn integer_literal_bounds() {
+        assert_eq!(
+            toks("9223372036854775807"),
+            vec![Token::Expr(Expression::ConstInt(i64::MAX))]
+        );
+        assert_eq!(
+            toks("0x7fffffffffffffff"),
+            vec![Token::Expr(Expression::ConstInt(i64::MAX))]
+        );
+        assert_eq!(
+            toks("9007199254740993"),
+            vec![Token::Expr(Expression::ConstInt(9007199254740993))]
+        );
+        let err = tokenize("test", "x = 9223372036854775808").unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("line 1, column 5"), "{msg}");
+        assert!(msg.contains("too large"), "{msg}");
+        assert!(tokenize("test", "0x8000000000000000").is_err());
+        assert!(tokenize("test", "99999999999999999999999").is_err());
     }
 
     #[test]

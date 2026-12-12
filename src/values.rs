@@ -10,6 +10,7 @@ use crate::ast::BOp;
 use crate::errors::{NgError, NgResult};
 use crate::fastq::{ReadSet, ShortRead};
 use crate::sam::SamLine;
+use std::cmp::Ordering;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum NGLessObject {
@@ -195,16 +196,16 @@ pub fn eval_binary(op: BOp, a: &NGLessObject, b: &NGLessObject) -> NgResult<NGLe
     use NGLessObject::*;
     match op {
         BOp::Add => match (a, b) {
-            (Integer(x), Integer(y)) => Ok(Integer(x + y)),
+            (Integer(x), Integer(y)) => int_arith(x.checked_add(*y), *x, "+", *y),
             (String(x), String(y)) => Ok(String(format!("{x}{y}"))),
             _ => Ok(Double(as_double(a)? + as_double(b)?)),
         },
         BOp::Sub => match (a, b) {
-            (Integer(x), Integer(y)) => Ok(Integer(x - y)),
+            (Integer(x), Integer(y)) => int_arith(x.checked_sub(*y), *x, "-", *y),
             _ => Ok(Double(as_double(a)? - as_double(b)?)),
         },
         BOp::Mul => match (a, b) {
-            (Integer(x), Integer(y)) => Ok(Integer(x * y)),
+            (Integer(x), Integer(y)) => int_arith(x.checked_mul(*y), *x, "*", *y),
             _ => Ok(Double(as_double(a)? * as_double(b)?)),
         },
         BOp::PathAppend => match (a, b) {
@@ -213,28 +214,60 @@ pub fn eval_binary(op: BOp, a: &NGLessObject, b: &NGLessObject) -> NgResult<NGLe
                 "Operator </> must be applied to a pair of strings",
             )),
         },
-        BOp::EQ => match (a, b) {
-            (String(x), String(y)) => Ok(Bool(x == y)),
-            _ => Ok(Bool(cmp(op, as_double(a)?, as_double(b)?))),
-        },
-        BOp::NEQ => match (a, b) {
-            (String(x), String(y)) => Ok(Bool(x != y)),
-            _ => Ok(Bool(cmp(op, as_double(a)?, as_double(b)?))),
-        },
-        BOp::LT | BOp::GT | BOp::LTE | BOp::GTE => Ok(Bool(cmp(op, as_double(a)?, as_double(b)?))),
+        BOp::EQ | BOp::NEQ | BOp::LT | BOp::GT | BOp::LTE | BOp::GTE => {
+            let ord = match (a, b) {
+                (String(x), String(y)) if matches!(op, BOp::EQ | BOp::NEQ) => Some(x.cmp(y)),
+                (Integer(x), Integer(y)) => Some(x.cmp(y)),
+                (Integer(x), Double(y)) => cmp_int_double(*x, *y),
+                (Double(x), Integer(y)) => cmp_int_double(*y, *x).map(Ordering::reverse),
+                _ => as_double(a)?.partial_cmp(&as_double(b)?),
+            };
+            Ok(Bool(match ord {
+                Some(o) => match op {
+                    BOp::LT => o.is_lt(),
+                    BOp::GT => o.is_gt(),
+                    BOp::LTE => o.is_le(),
+                    BOp::GTE => o.is_ge(),
+                    BOp::EQ => o.is_eq(),
+                    _ => o.is_ne(),
+                },
+                // NaN is unordered: every comparison except `!=` is false.
+                None => op == BOp::NEQ,
+            }))
+        }
     }
 }
 
-fn cmp(op: BOp, a: f64, b: f64) -> bool {
-    match op {
-        BOp::LT => a < b,
-        BOp::GT => a > b,
-        BOp::LTE => a <= b,
-        BOp::GTE => a >= b,
-        BOp::EQ => a == b,
-        BOp::NEQ => a != b,
-        _ => unreachable!("cmp called with non-comparison operator"),
+/// The result of checked integer arithmetic: overflow is an error rather than wrapping (release
+/// builds) or panicking (debug builds).
+fn int_arith(r: Option<i64>, x: i64, op: &str, y: i64) -> NgResult<NGLessObject> {
+    r.map(NGLessObject::Integer).ok_or_else(|| {
+        NgError::script(format!(
+            "Integer overflow: {x} {op} {y} does not fit in a 64-bit integer"
+        ))
+    })
+}
+
+/// Compare an integer with a double exactly (converting the integer to `f64` would round it once
+/// it exceeds 2^53). `None` if `d` is NaN.
+fn cmp_int_double(i: i64, d: f64) -> Option<Ordering> {
+    if d.is_nan() {
+        return None;
     }
+    // 2^63 is exactly representable; every i64 is in [-2^63, 2^63).
+    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+    if d >= TWO_63 {
+        return Some(Ordering::Less);
+    }
+    if d < -TWO_63 {
+        return Some(Ordering::Greater);
+    }
+    let t = d.trunc();
+    // `t` is integral and within i64 range, so the cast is exact.
+    Some(
+        i.cmp(&(t as i64))
+            .then_with(|| 0.0.partial_cmp(&(d - t)).unwrap()),
+    )
 }
 
 /// Evaluate a unary operator, mirroring `_evalUnary`.
@@ -242,7 +275,11 @@ pub fn eval_unary(op: crate::ast::UOp, v: &NGLessObject) -> NgResult<NGLessObjec
     use crate::ast::UOp;
     use NGLessObject::*;
     match (op, v) {
-        (UOp::Minus, Integer(n)) => Ok(Integer(-n)),
+        (UOp::Minus, Integer(n)) => n.checked_neg().map(Integer).ok_or_else(|| {
+            NgError::script(format!(
+                "Integer overflow: -({n}) does not fit in a 64-bit integer"
+            ))
+        }),
         (UOp::Minus, Double(n)) => Ok(Double(-n)),
         (UOp::Len, List(elems)) => Ok(Integer(elems.len() as i64)),
         (UOp::Len, Read(r)) => Ok(Integer(r.len() as i64)),
@@ -536,6 +573,86 @@ mod tests {
         assert_eq!(eval_binary(BOp::Add, &i(10), &i(10)).unwrap(), Integer(20));
         assert_eq!(eval_binary(BOp::Mul, &i(10), &i(0)).unwrap(), Integer(0));
         assert_eq!(eval_binary(BOp::Mul, &i(10), &i(10)).unwrap(), Integer(100));
+    }
+
+    #[test]
+    fn integer_arithmetic_is_checked() {
+        let i = Integer;
+        assert_eq!(
+            eval_binary(BOp::Add, &i(i64::MAX - 1), &i(1)).unwrap(),
+            i(i64::MAX)
+        );
+        assert!(eval_binary(BOp::Add, &i(i64::MAX), &i(1)).is_err());
+        assert!(eval_binary(BOp::Add, &i(i64::MIN), &i(-1)).is_err());
+        assert_eq!(
+            eval_binary(BOp::Sub, &i(i64::MIN + 1), &i(1)).unwrap(),
+            i(i64::MIN)
+        );
+        assert!(eval_binary(BOp::Sub, &i(i64::MIN), &i(1)).is_err());
+        assert!(eval_binary(BOp::Sub, &i(0), &i(i64::MIN)).is_err());
+        assert!(eval_binary(BOp::Mul, &i(1 << 32), &i(1 << 31)).is_err());
+        assert!(eval_binary(BOp::Mul, &i(i64::MIN), &i(-1)).is_err());
+        assert_eq!(eval_unary(UOp::Minus, &i(i64::MAX)).unwrap(), i(-i64::MAX));
+        assert!(eval_unary(UOp::Minus, &i(i64::MIN)).is_err());
+    }
+
+    #[test]
+    fn integer_comparisons_are_exact() {
+        let i = Integer;
+        let two53 = 1i64 << 53;
+        assert_eq!(
+            eval_binary(BOp::EQ, &i(two53), &i(two53 + 1)).unwrap(),
+            Bool(false)
+        );
+        assert_eq!(
+            eval_binary(BOp::LT, &i(two53), &i(two53 + 1)).unwrap(),
+            Bool(true)
+        );
+        assert_eq!(
+            eval_binary(BOp::LT, &i(i64::MAX - 1), &i(i64::MAX)).unwrap(),
+            Bool(true)
+        );
+        assert_eq!(
+            eval_binary(BOp::GT, &i(i64::MIN + 1), &i(i64::MIN)).unwrap(),
+            Bool(true)
+        );
+        // Mixed integer/double comparisons do not round the integer.
+        let d = Double(two53 as f64);
+        assert_eq!(eval_binary(BOp::EQ, &i(two53), &d).unwrap(), Bool(true));
+        assert_eq!(
+            eval_binary(BOp::EQ, &i(two53 + 1), &d).unwrap(),
+            Bool(false)
+        );
+        assert_eq!(eval_binary(BOp::GT, &i(two53 + 1), &d).unwrap(), Bool(true));
+        assert_eq!(eval_binary(BOp::LT, &d, &i(two53 + 1)).unwrap(), Bool(true));
+        assert_eq!(
+            eval_binary(BOp::LT, &i(i64::MAX), &Double(9.3e18)).unwrap(),
+            Bool(true)
+        );
+        assert_eq!(
+            eval_binary(BOp::EQ, &i(i64::MAX), &Double(i64::MAX as f64)).unwrap(),
+            Bool(false)
+        );
+        assert_eq!(
+            eval_binary(BOp::LT, &i(0), &Double(0.5)).unwrap(),
+            Bool(true)
+        );
+        assert_eq!(
+            eval_binary(BOp::GT, &i(0), &Double(-0.5)).unwrap(),
+            Bool(true)
+        );
+        assert_eq!(
+            eval_binary(BOp::GT, &i(-1), &Double(-1.5)).unwrap(),
+            Bool(true)
+        );
+        assert_eq!(
+            eval_binary(BOp::EQ, &i(3), &Double(3.0)).unwrap(),
+            Bool(true)
+        );
+        let nan = Double(f64::NAN);
+        assert_eq!(eval_binary(BOp::EQ, &i(1), &nan).unwrap(), Bool(false));
+        assert_eq!(eval_binary(BOp::LT, &nan, &i(1)).unwrap(), Bool(false));
+        assert_eq!(eval_binary(BOp::NEQ, &i(1), &nan).unwrap(), Bool(true));
     }
 
     // Mirrors Tests.hs `case_bop_add_path_*`: the `</>` path-append operator.

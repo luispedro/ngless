@@ -1,0 +1,4 @@
+ngless '1.6'
+
+# Integer arithmetic is checked: overflow is a script error, not a silent wrap-around
+println(9223372036854775807 + 1)

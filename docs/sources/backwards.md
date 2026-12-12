@@ -42,6 +42,14 @@ declare `ngless "1.6"` to run.
   Paired-end mate files with different numbers of reads are rejected by
   `preprocess`: before, the extra reads of the longer file were silently
   dropped (`map` already rejected them).
+- Integer arithmetic is exact (since NGLess 1.7). An integer result that does
+  not fit in 64 bits (`+`, `-`, `*` or unary `-`) is an error; before, it
+  silently wrapped around (`9223372036854775807 + 1` was
+  `-9223372036854775808`). Comparisons involving integers are exact; before,
+  integers were converted to doubles first, so distinct integers above 2^53
+  could compare equal. Integer literals outside the 64-bit range are reported
+  as errors; before, NGLess crashed. Only values far beyond those found in
+  sequencing data (read lengths, counts) are affected.
 - `lock1`, `run_for_all`, `run_for_all_samples` and `collect` reject a list
   with two entries that would be stored under the same file name (since NGLess
   1.7): `/` and `\` are replaced by `_` in lock file names, so `a/b` and `a_b`

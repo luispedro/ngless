@@ -111,6 +111,10 @@ processing). See :doc:`backwards`.
 * ``</>`` must be applied to two strings, indexing a read with a single
   position (``read[5]``) and slicing a list (``xs[0:2]``) are errors: all of
   them used to pass validation and then fail at runtime.
+* Integers are exact 64-bit values. Arithmetic that overflows is an error (it
+  silently wrapped around), comparisons no longer round large integers (so
+  ``9007199254740992 == 9007199254740993`` was true), and an integer literal
+  that is too large is reported with its position (NGLess crashed).
 * A variable that is assigned only in some branches of an ``if`` and used
   afterwards gets a warning. If, at runtime, it has no value, the error says so
   (it used to be reported as an internal error in NGLess).

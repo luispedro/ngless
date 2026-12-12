@@ -53,3 +53,14 @@ __assert("out" </> "sub" </> "f.fq" == "out/sub/f.fq")
 __assert("out" </> "sub" + ".fq" == "out/sub.fq")
 
 __assert((5 - 3).to_string() == "2")
+
+# Integers are exact 64-bit values: comparisons do not round them through doubles, and
+# the largest/smallest values are reachable.
+__assert(not 9007199254740992 == 9007199254740993)
+__assert(9007199254740992 < 9007199254740993)
+__assert(9007199254740993 > 9007199254740992.0)
+__assert(9223372036854775806 < 9223372036854775807)
+__assert(0x7fffffffffffffff == 9223372036854775807)
+__assert(9223372036854775806 + 1 == 9223372036854775807)
+__assert(-9223372036854775807 - 1 < -9223372036854775807)
+__assert(-(-9223372036854775807) == 9223372036854775807)
