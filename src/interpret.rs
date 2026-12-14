@@ -619,7 +619,6 @@ pub fn interpret(
     external_modules: Vec<crate::external_modules::ExternalModule>,
     constants: Vec<(String, NGLessObject)>,
     active_mappers: Vec<String>,
-    ngl_version: (i64, i64),
 ) -> NgResult<RunReportData> {
     let mut env = HashMap::new();
     for (name, value) in constants {
@@ -637,7 +636,6 @@ pub fn interpret(
         subsample,
         external_modules,
         active_mappers,
-        ngl_version,
         held_locks: Vec::new(),
         claimed_locks: Vec::new(),
         finish_ok_messages: Mutex::new(Vec::new()),
@@ -804,9 +802,6 @@ struct Interpreter {
     /// Mappers that may be requested by `map(mapper=...)` (mirrors `ngleMappersActive`). Always
     /// includes `bwa`; `minimap2` is added when the `minimap2` module is imported.
     active_mappers: Vec<String>,
-    /// The script's `(major, minor)` language version, used to build the version-namespaced
-    /// reference-download URL (mirrors `ngleVersion` in the `installData` URL construction).
-    ngl_version: (i64, i64),
     /// Lock-file guards held by `lock1`/`run_for_all` for the duration of the run (mirrors the
     /// `ReleaseKey`s registered in `executeLock1OrForAll`). Held here so the claimed `.lock` file
     /// stays in place while the entry is processed and is released (removed) when the interpreter is
@@ -1319,12 +1314,7 @@ impl Interpreter {
             return Ok(NGLessObject::List(counted));
         }
         let (name, path, mapped_ref) = mapped_read_set(expr, "count")?;
-        let opts = parse_count_opts(
-            args,
-            mapped_ref.as_deref(),
-            self.ngl_version,
-            &self.module_references(),
-        )?;
+        let opts = parse_count_opts(args, mapped_ref.as_deref(), &self.module_references())?;
 
         // Stream the SAM in blocks of read-name groups (mirroring the conduit pipeline) to keep
         // memory bounded. All `@SQ` headers precede the alignment records, and `perform_count`
@@ -1549,13 +1539,9 @@ impl Interpreter {
     /// name (so `sacCer3` and its alias `Saccharomyces_cerevisiae_R64-1-1` resolve to separate,
     /// independently-installed directories) and is searched for in the user data directory first,
     /// then the global one. A missing builtin reference is downloaded from the configured base URL
-    /// (mirrors `installData`), using the script's language version for the URL's version directory.
+    /// (mirrors `installData`).
     fn resolve_reference(&self, refname: &str) -> NgResult<String> {
-        let paths = crate::reference::ensure_data_present(
-            refname,
-            self.ngl_version,
-            &self.module_references(),
-        )?;
+        let paths = crate::reference::ensure_data_present(refname, &self.module_references())?;
         paths
             .fa_file
             .ok_or_else(|| NgError::script(format!("Could not find reference '{refname}'.")))
@@ -5727,7 +5713,6 @@ fn normalize_count_file(text: &str) -> String {
 fn parse_count_opts(
     args: &[(String, NGLessObject)],
     mapped_ref: Option<&str>,
-    ngl_version: (i64, i64),
     module_refs: &[crate::external_modules::ExternalReference],
 ) -> NgResult<crate::count::CountOpts> {
     use crate::count::{AnnotationMode, CountOpts, IntersectMode, MMMethod, NMode, StrandMode};
@@ -5805,7 +5790,7 @@ fn parse_count_opts(
         lookup_opt_string(args, "reference").or_else(|| mapped_ref.map(str::to_string))
     {
         crate::output::info(0, &format!("Annotate with reference: {refname:?}"));
-        let paths = crate::reference::ensure_data_present(&refname, ngl_version, module_refs)?;
+        let paths = crate::reference::ensure_data_present(&refname, module_refs)?;
         match (paths.gff_file, paths.functional_map) {
             (Some(g), None) => AnnotationMode::Gff(g),
             (None, Some(f)) => AnnotationMode::FunctionalMap(f),
@@ -6173,7 +6158,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec!["bwa".to_string()],
-            (1, 5),
         )
         .map(|_| ());
         let _ = std::fs::remove_dir_all(&tmpdir);

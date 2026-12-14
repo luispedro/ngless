@@ -62,6 +62,14 @@ const fn bref(name: &'static str, alias: &'static str) -> BuiltinReference {
     BuiltinReference { name, alias }
 }
 
+/// The version directory that builtin references are downloaded from
+/// (`<base>/References/<version>/<name>.tar.gz`).
+///
+/// In Haskell this followed the script's language version, so every language version needed its
+/// own copy of the (unchanged) reference data on the server. It is now decoupled from the language
+/// version: bump it only when the builtin reference data itself changes and has been uploaded.
+pub const REFERENCE_DATA_VERSION: &str = "1.6";
+
 /// The download base URL (mirrors `nConfDownloadBaseURL`). It comes from the configuration file's
 /// `download-url` key (see `crate::configuration`); the `NGLESS_DOWNLOAD_BASE_URL` environment
 /// variable overrides it when set (a Rust-only convenience the Haskell build lacks).
@@ -115,16 +123,12 @@ pub struct ReferenceFilePaths {
 /// Make sure the named reference is present, downloading it if necessary, and return the on-disk
 /// paths of its FASTA and annotation files (mirrors `ensureDataPresent`).
 ///
-/// `ngl_version` is the script's `(major, minor)` language version, used to build the
-/// version-namespaced download URL (mirrors the `versionDirectory` logic in `installData`).
-///
 /// The reference directory is named by the *user-typed* name, so `sacCer3` and its alias
 /// `Saccharomyces_cerevisiae_R64-1-1` resolve to (and download into) separate directories — exactly
 /// as in Haskell, where `installData`'s `destdir` uses the passed-in name while the URL uses the
 /// canonical `refName`.
 pub fn ensure_data_present(
     refname: &str,
-    ngl_version: (i64, i64),
     module_refs: &[crate::external_modules::ExternalReference],
 ) -> NgResult<ReferenceFilePaths> {
     // A direct module reference (`moduleDirectReference`) takes precedence over installed/builtin
@@ -136,7 +140,7 @@ pub fn ensure_data_present(
     let dirname = pack.as_ref().map_or(refname, |p| p.dirname.as_str());
     let refdir = match find_data_files(dirname) {
         Some(refdir) => refdir,
-        None => install_data(refname, ngl_version, module_refs)?,
+        None => install_data(refname, module_refs)?,
     };
     let path_of = |rel: &str| refdir.join(rel).to_string_lossy().into_owned();
     match pack {
@@ -315,7 +319,6 @@ fn find_data_files(refname: &str) -> Option<PathBuf> {
 /// can drive it directly, in addition to the on-demand `map(..., reference=...)` path.
 pub fn install_data(
     refname: &str,
-    ngl_version: (i64, i64),
     module_refs: &[crate::external_modules::ExternalReference],
 ) -> NgResult<PathBuf> {
     // A packaged module reference is searched before the builtin list (mirrors `installData`'s
@@ -343,15 +346,15 @@ pub fn install_data(
                 ))
             })?;
 
-            // versionDirectory: `show majV ++ "." ++ show minV` for versions >= 0.9 (always true for
-            // the >= 1.5 scripts this build supports).
-            let (maj, min) = ngl_version;
             let base = download_base_url();
             let base = base.trim_end_matches('/');
             // The URL uses the canonical reference name; the install directory uses the user-typed
             // name.
             (
-                format!("{base}/References/{maj}.{min}/{}.tar.gz", bref.name),
+                format!(
+                    "{base}/References/{REFERENCE_DATA_VERSION}/{}.tar.gz",
+                    bref.name
+                ),
                 refname.to_string(),
                 vec![REFERENCE_PATH],
             )

@@ -296,10 +296,9 @@ fn exec_install_reference(refname: &str) -> i32 {
         eprintln!("Reference {refname} is not a known reference.");
         return 1;
     }
-    // `parseVersion Nothing` is 1.5, the version used to build the download URL. The
-    // `--install-reference-data` mode only handles builtin references (checked above), so no module
-    // references are in scope here.
-    match crate::reference::install_data(refname, (1, 5), &[]) {
+    // The `--install-reference-data` mode only handles builtin references (checked above), so no
+    // module references are in scope here.
+    match crate::reference::install_data(refname, &[]) {
         Ok(_) => 0,
         Err(e) => {
             report_fatal_error(&e);
@@ -1291,7 +1290,6 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
         external_modules,
         constant_values,
         active_mappers,
-        (version.major, version.minor),
     )?;
 
     // Write the end-of-run HTML report (mirrors the `whenM (nConfCreateReportDirectory ...)` block
