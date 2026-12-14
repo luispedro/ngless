@@ -214,6 +214,9 @@ instead.
   is read more than once), and named pipes and process substitutions were
   reported as files that do not exist. Passing a directory where a file is
   expected is now reported as such.
+* With ``--subsample``, writing to ``STDOUT`` (including with ``ngless -p``)
+  failed, as the ``.subsampled`` suffix that is added to output files was also
+  added to ``STDOUT``.
 * Parsing no longer takes exponential time with nested brackets or parentheses
   (a line with 20 nested ``[`` used to take minutes), and a script with very
   deeply nested expressions (thousands of levels) is an error instead of

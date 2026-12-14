@@ -1,0 +1,4 @@
+ngless "1.7"
+# With --subsample, output file names get a `.subsampled` suffix, which was
+# also added to STDOUT (so writing to /dev/stdout.subsampled failed).
+write(fastq('input.fq'), ofile=STDOUT)

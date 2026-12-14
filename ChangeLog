@@ -260,6 +260,8 @@ Version 1.7.0 (unreleased) by luispedro
 	`.fq`, `.fq.gz` and `.fq.bz2` were accepted (the others failed when the
 	script ran). Writing paired-end reads to STDOUT (e.g., with `ngless -p`)
 	suggests `format_flags={interleaved}`.
+	* With `--subsample`, writing to `STDOUT` (including `ngless -p`) failed,
+	as the `.subsampled` suffix that output files get was also added to it.
 
 Version 1.6.2 2026-12-08 by luispedro
 

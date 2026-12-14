@@ -2617,8 +2617,8 @@ impl Interpreter {
             .ok_or_else(|| NgError::script("collect arguments: ofile is required"))?;
         // Under `--subsample`, the merged output gains a literal `.subsample` suffix (mirrors the
         // `isSubsample` branch of Haskell's `executeCollect`). Note this is `.subsample`, not the
-        // `.subsampled` suffix that write() appends.
-        if self.subsample {
+        // `.subsampled` suffix that write() appends. STDOUT is not renamed.
+        if self.subsample && ofile != crate::compression::STDOUT_PATH {
             ofile.push_str(".subsample");
         }
         // `allneeded` names one partial file per entry, so it must not contain entries whose
@@ -5031,8 +5031,9 @@ fn execute_write(
         }
     };
     // Under `--subsample`, the output name gains a `.subsampled` marker that `format_fq_oname`
-    // moves before the extension (mirrors the `subpostfix` in `parseWriteOptions`).
-    if subsample {
+    // moves before the extension (mirrors the `subpostfix` in `parseWriteOptions`). STDOUT is not
+    // renamed (`/dev/stdout.subsampled` cannot be written).
+    if subsample && ofile != crate::compression::STDOUT_PATH {
         ofile.push_str(".subsampled");
     }
     let format_flags = match lookup_arg(args, "format_flags") {
