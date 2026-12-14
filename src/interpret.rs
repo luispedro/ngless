@@ -3092,13 +3092,13 @@ impl Interpreter {
         let name = as_string(expr, "fastq")?;
         // `fastq(fname, interleaved=True)` splits an interleaved file into a paired read set.
         if lookup_bool(args, "interleaved", false)? {
-            let readset = self.uninterleave(&name)?;
+            let readset = self.uninterleave(&self.spool_if_stream(&name)?)?;
             return Ok(NGLessObject::ReadSet { name, readset });
         }
         let perform_qc = lookup_bool(args, "__perform_qc", true)?;
         let forced = lookup_encoding(args)?;
-        let path = self.maybe_subsample(&name)?;
-        let fqf = self.load_and_qc(&path, &path, perform_qc, forced)?;
+        let (path, label) = self.fastq_input(&name)?;
+        let fqf = self.load_and_qc(&path, &label, perform_qc, forced)?;
         Ok(NGLessObject::ReadSet {
             name,
             readset: ReadSet {
@@ -3179,6 +3179,51 @@ impl Interpreter {
         })
     }
 
+    /// The file to read a FASTQ input `name` from, and the name to report its statistics under:
+    /// a stream is first copied to a temporary file ([`spool_if_stream`](Self::spool_if_stream)),
+    /// then subsampled if `--subsample` is active.
+    fn fastq_input(&self, name: &str) -> NgResult<(String, String)> {
+        let src = self.spool_if_stream(name)?;
+        let path = self.maybe_subsample(&src)?;
+        let label = if src != name {
+            name.to_string()
+        } else {
+            path.clone()
+        };
+        Ok((path, label))
+    }
+
+    /// A FASTQ input is read several times (to detect the encoding, for the QC statistics, and
+    /// whenever the reads are used), so one that can only be read once (standard input, a pipe,
+    /// or a process substitution such as `<(zcat a.fq.gz)`) is first copied to a temporary file,
+    /// whose name keeps the compression extension of `path`. Anything else is returned unchanged
+    /// (including a missing file, which is reported when it is opened).
+    fn spool_if_stream(&self, path: &str) -> NgResult<String> {
+        use crate::compression::{detect, Compress};
+        match std::fs::metadata(path) {
+            Ok(m) if !m.is_file() && !m.is_dir() => {}
+            _ => return Ok(path.to_string()),
+        }
+        let ext = match detect(path) {
+            Compress::None => "fq",
+            Compress::Gzip => "fq.gz",
+            Compress::Bzip2 => "fq.bz2",
+            Compress::Xz => "fq.xz",
+            Compress::Zstd => "fq.zst",
+        };
+        let out = self.new_temp_path("stream_input.", ext)?;
+        let err = |e: std::io::Error| {
+            NgError::new(
+                NgErrorType::SystemError,
+                format!("Could not copy {path} to {}: {e}", out.display()),
+            )
+        };
+        let mut input = std::fs::File::open(path).map_err(err)?;
+        let mut output = std::fs::File::create(&out).map_err(err)?;
+        std::io::copy(&mut input, &mut output).map_err(err)?;
+        Ok(out.to_string_lossy().into_owned())
+    }
+
     /// If `--subsample` is active, deterministically keep a 1/10 sample of the FASTQ records and
     /// return the path to a temp file holding them; otherwise return `path` unchanged (mirrors
     /// `optionalSubsample`/`performSubsample`).
@@ -3218,10 +3263,10 @@ impl Interpreter {
         };
         let perform_qc = lookup_bool(args, "__perform_qc", true)?;
         let forced = lookup_encoding(args)?;
-        let p1 = self.maybe_subsample(&mate1)?;
-        let p2 = self.maybe_subsample(&mate2)?;
-        let f1 = self.load_and_qc(&p1, &p1, perform_qc, forced)?;
-        let f2 = self.load_and_qc(&p2, &p2, perform_qc, forced)?;
+        let (p1, label1) = self.fastq_input(&mate1)?;
+        let (p2, label2) = self.fastq_input(&mate2)?;
+        let f1 = self.load_and_qc(&p1, &label1, perform_qc, forced)?;
+        let f2 = self.load_and_qc(&p2, &label2, perform_qc, forced)?;
         if f1.encoding != f2.encoding {
             return Err(NgError::new(
                 NgErrorType::DataError,
@@ -3234,7 +3279,7 @@ impl Interpreter {
         let singletons = if mate3.is_empty() {
             Vec::new()
         } else {
-            let p3 = self.maybe_subsample(&mate3)?;
+            let (p3, label3) = self.fastq_input(&mate3)?;
             // QC stats are registered for the singles file even if it is later dropped (unless QC
             // is deferred to the preprocess via `__perform_qc=False`). The `n_singles3` count drives
             // the empty-file drop below, so it is always computed.
@@ -3249,7 +3294,7 @@ impl Interpreter {
             }
             let n_singles3 = acc3.n_seq();
             if perform_qc {
-                self.register_fq_stats_from(&p3, &acc3.finish(), enc3);
+                self.register_fq_stats_from(&label3, &acc3.finish(), enc3);
             }
             if f1.encoding != enc3 {
                 // Special case seen in the wild: an empty singles file with a default encoding.

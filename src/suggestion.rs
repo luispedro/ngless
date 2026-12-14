@@ -95,9 +95,22 @@ pub fn suggestion_message<S: AsRef<str>>(used: &str, valid: &[S]) -> String {
 /// suggestion drawn from the sibling directory entries) when it is not. Mirrors `checkFileReadable`
 /// in `Utils/Suggestion.hs`: a missing file is reported with a suggestion, an existing but
 /// unreadable file with a permissions message, and a readable file yields `None`.
+///
+/// Besides regular files, anything else that can be read (a pipe, such as a process substitution
+/// `<(zcat a.fq.gz)`, or a device) is accepted, but not opened: opening and closing the only
+/// reader of a pipe would make the program writing to it fail.
 pub fn check_file_readable(fname: &str) -> Option<String> {
     let path = std::path::Path::new(fname);
-    if !path.is_file() {
+    let metadata = std::fs::metadata(path);
+    if let Ok(m) = &metadata {
+        if m.is_dir() {
+            return Some(format!("`{fname}` is a directory, not a file."));
+        }
+        if !m.is_file() {
+            return None;
+        }
+    }
+    if metadata.is_err() {
         // Offer the closest sibling filename as a suggestion (mirrors `getDirectoryContents` on the
         // parent directory, ignoring IO errors).
         let existing: Vec<String> = std::fs::read_dir(take_directory(fname))
@@ -153,6 +166,31 @@ fn edit_distance(a: &str, b: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_readable_accepts_pipes_and_rejects_directories() {
+        let dir = std::env::temp_dir().join(format!("ngless-readable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_string_lossy().into_owned();
+        assert!(check_file_readable(&d).unwrap().contains("is a directory"));
+
+        let file = dir.join("a.fq");
+        std::fs::write(&file, b"").unwrap();
+        assert_eq!(check_file_readable(&file.to_string_lossy()), None);
+
+        // A pipe (e.g. a process substitution) is accepted without being opened: opening it
+        // would block, as nothing writes to it.
+        let fifo = dir.join("pipe.fq");
+        let c = std::ffi::CString::new(fifo.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert_eq!(check_file_readable(&fifo.to_string_lossy()), None);
+
+        let missing = dir.join("missing.fq");
+        assert!(check_file_readable(&missing.to_string_lossy())
+            .unwrap()
+            .contains("does not exist"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn suggests_the_closest_and_abbreviations() {

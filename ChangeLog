@@ -246,6 +246,11 @@ Version 1.7.0 (unreleased) by luispedro
 	operator, a condition or a keyword argument. Before, such scripts passed
 	validation (`ngless -n`) and then failed with "Interpretation of
 	function `fastq` is not implemented in this build yet".
+	* FASTQ input from a stream (`fastq(STDIN)` with a pipe, a named pipe, or
+	a process substitution such as `<(zcat a.fq.gz)`) is copied to a
+	temporary file, as it is read more than once. Before, reading from a
+	pipe failed with a malformed-FASTQ error, and named pipes and process
+	substitutions were reported as files that do not exist.
 
 Version 1.6.2 2026-12-08 by luispedro
 

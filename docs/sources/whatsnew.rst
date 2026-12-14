@@ -190,6 +190,13 @@ processing). See :doc:`backwards`.
   ``fastq('reads.fq').name()``. Before, these scripts were accepted by ``ngless
   -n``, but failed when run, with a message saying that the function was not
   implemented.
+* FASTQ input can come from a stream: ``fastq(STDIN)`` when standard input is
+  a pipe, a named pipe, or a process substitution (for example, ``ngless
+  script.ngl <(zcat reads.fq.gz)`` with ``fastq(ARGV[1])``). Before, a pipe on
+  standard input failed with an error about a malformed FastQ record (the input
+  is read more than once), and named pipes and process substitutions were
+  reported as files that do not exist. Passing a directory where a file is
+  expected is now reported as such.
 * Parsing no longer takes exponential time with nested brackets or parentheses
   (a line with 20 nested ``[`` used to take minutes), and a script with very
   deeply nested expressions (thousands of levels) is an error instead of

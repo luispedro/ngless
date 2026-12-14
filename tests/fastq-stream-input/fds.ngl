@@ -1,0 +1,3 @@
+ngless "1.7"
+# The mates come from process substitutions (pipes), see run.sh
+write(paired('/dev/fd/3', '/dev/fd/4'), ofile='output.fds.fq')

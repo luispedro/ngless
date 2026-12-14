@@ -1,0 +1,7 @@
+ngless "1.7"
+# fastq() reads its input more than once, so a stream (here, a pipe) is copied
+# to a temporary file first. Before, the second read started mid-file.
+input = fastq(STDIN)
+input = preprocess(input) using |read|:
+    read = substrim(read, min_quality=20)
+write(input, ofile='output.stdin.fq')
