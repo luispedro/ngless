@@ -5168,12 +5168,18 @@ fn copy_fastq(src: &Path, ofile: &str) -> NgResult<()> {
     if detect(&src_str) == detect(ofile) {
         // Copy to a temp sibling then rename, so a partial copy is never visible at `ofile`.
         crate::compression::write_atomically(ofile, |target| {
-            std::fs::copy(src, target).map(|_| ()).map_err(|e| {
+            let err = |e: std::io::Error| {
                 NgError::new(
                     NgErrorType::SystemError,
                     format!("Could not write {ofile}: {e}"),
                 )
-            })
+            };
+            // Not `std::fs::copy`, which would truncate a file that STDOUT is redirected to.
+            let mut input = std::fs::File::open(src).map_err(err)?;
+            let mut output = crate::compression::create_file(target).map_err(err)?;
+            std::io::copy(&mut input, &mut output)
+                .map(|_| ())
+                .map_err(err)
         })?;
     } else {
         stream_recompress(&[src], ofile)?;

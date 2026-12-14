@@ -179,6 +179,12 @@ processing). See :doc:`backwards`.
   from its primary alignment, and supplementary alignments (whose sequence may
   be only part of the read) are never used. Reads that have no sequence in the
   SAM/BAM file are now reported in a warning. See :doc:`backwards`.
+* Writing to ``STDOUT`` (which ``ngless -p`` also does) no longer truncates the
+  file that standard output is redirected to. Before, ``ngless -pe '...' >>
+  results.txt`` overwrote ``results.txt`` instead of appending to it, and
+  anything written to standard output before (for example, by ``println``,
+  or by the commands before ``ngless`` in ``{ ...; } > file``) was lost.
+  Writing to a pipe was not affected.
 * Parsing no longer takes exponential time with nested brackets or parentheses
   (a line with 20 nested ``[`` used to take minutes), and a script with very
   deeply nested expressions (thousands of levels) is an error instead of

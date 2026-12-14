@@ -210,6 +210,26 @@ pub fn read_to_string(path: &str) -> NgResult<String> {
     })
 }
 
+/// The path that `STDOUT` evaluates to in a script.
+pub const STDOUT_PATH: &str = "/dev/stdout";
+
+/// Create (or truncate) `path` for writing. [`STDOUT_PATH`] is not opened by name: on Linux,
+/// that opens the file that standard output is redirected to afresh, truncating it and writing
+/// from its start, so `ngless -p ... >> log` overwrote `log`, and output written to the same file
+/// before NGLess ran was lost. Instead, file descriptor 1 is duplicated, sharing its offset (and
+/// append mode), exactly as if NGLess had written to its standard output.
+pub fn create_file(path: &str) -> std::io::Result<File> {
+    if path == STDOUT_PATH {
+        std::io::stdout().flush()?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd;
+            return Ok(File::from(std::io::stdout().as_fd().try_clone_to_owned()?));
+        }
+    }
+    File::create(path)
+}
+
 /// True when `path` can be written via a temporary sibling and an atomic `rename`. STDOUT and
 /// other `/dev/*` device paths cannot be a rename target, so they are written in place.
 pub(crate) fn is_renameable_dest(path: &str) -> bool {
@@ -259,7 +279,7 @@ where
 /// via [`write_atomically`]), so a partially written file is never visible at `path`.
 pub fn write_bytes(path: &str, data: &[u8]) -> NgResult<()> {
     write_atomically(path, |target| {
-        let f = File::create(target).map_err(|e| {
+        let f = create_file(target).map_err(|e| {
             NgError::new(
                 NgErrorType::SystemError,
                 format!("Could not write {path}: {e}"),
@@ -625,7 +645,7 @@ impl StreamWriter {
         // The file is created at `write_path`, but compression and error messages track `ext_path`
         // (the eventual destination the caller cares about).
         let path = ext_path;
-        let f = File::create(write_path).map_err(|e| {
+        let f = create_file(write_path).map_err(|e| {
             NgError::new(
                 NgErrorType::SystemError,
                 format!("Could not write {path}: {e}"),

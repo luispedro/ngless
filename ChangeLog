@@ -236,6 +236,10 @@ Version 1.7.0 (unreleased) by luispedro
 	each read (or mate) is taken from its primary alignment; supplementary
 	alignments, whose sequence may be hard-clipped, are never used. Reads
 	without any sequence in the SAM/BAM file are reported in a warning.
+	* Writing to `STDOUT` (including `ngless -p`) no longer truncates the file
+	that standard output is redirected to: `ngless -pe ... >> file`
+	overwrote `file`, and output printed before was lost (or overwritten,
+	leaving NUL bytes) when standard output was a file.
 
 Version 1.6.2 2026-12-08 by luispedro
 

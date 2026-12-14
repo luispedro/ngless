@@ -1,0 +1,14 @@
+before
+@r1
+ACGTACGT
++
+IIIIIIII
+@r2
+TTTTGGGG
++
+HHHHHHHH
+between
+gene,sample
+A,1
+B,2
+after

@@ -1,0 +1,8 @@
+ngless "1.7"
+# The harness redirects standard output to a file. Writing to STDOUT used to
+# reopen (and truncate) that file, losing the lines printed before.
+println("before")
+write(fastq('input.fq'), ofile=STDOUT)
+println("between")
+write(countfile('counts.tsv'), ofile=STDOUT, format={csv})
+println("after")
