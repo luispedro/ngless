@@ -180,6 +180,14 @@ import any module). For example::
 
 Script files must still start with ``ngless "1.7"``.
 
+**Paired-end output:** paired-end reads can be written to files ending in
+``.fastq`` (and ``.fastq.gz``, ...) and to xz or zstd compressed files
+(``.fq.xz``, ``.fq.zst``). Before, only ``.fq``, ``.fq.gz`` and ``.fq.bz2``
+were accepted, and the other names failed when the script reached the ``write``
+call. Writing paired-end reads to ``STDOUT`` (which ``ngless -p`` does when the
+script ends with a read set) explains how to write them as interleaved FastQ
+instead.
+
 **Fixes:**
 
 * ``as_reads`` dropped every read that had a supplementary alignment (the

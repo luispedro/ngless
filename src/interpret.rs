@@ -5129,13 +5129,28 @@ fn format_fq_oname(base: &str, insert: &str) -> NgResult<String> {
     if base.contains("{index}") {
         return Ok(base.replace("{index}", insert));
     }
-    for ext in [".fq", ".fq.gz", ".fq.bz2"] {
-        if let Some(stripped) = base.strip_suffix(ext) {
-            return Ok(format!("{stripped}.{insert}{ext}"));
+    if base == crate::compression::STDOUT_PATH {
+        return Err(NgError::script(
+            "Paired-end reads cannot be written to STDOUT as a single FastQ stream (as `ngless -p` \
+             does when the last value of the script is a read set). Either write them as \
+             interleaved FastQ, with `write(reads, ofile=STDOUT, format_flags={interleaved})`, or \
+             write them to a file: `write(reads, ofile='output.fq')` writes output.pair.1.fq, \
+             output.pair.2.fq and output.singles.fq.",
+        ));
+    }
+    for fq in [".fq", ".fastq"] {
+        for compression in ["", ".gz", ".bz2", ".xz", ".zst", ".zstd"] {
+            let ext = format!("{fq}{compression}");
+            if let Some(stripped) = base.strip_suffix(&ext) {
+                return Ok(format!("{stripped}.{insert}{ext}"));
+            }
         }
     }
     Err(NgError::script(format!(
-        "Cannot handle filename {base} (expected extension .fq/.fq.gz/.fq.bz2)."
+        "Cannot write paired-end reads to '{base}': the file name must end in .fq or .fastq \
+         (optionally followed by a compression extension: .gz, .bz2, .xz, .zst), as the mates \
+         are written to separate files (for example, output.fq.gz is written as \
+         output.pair.1.fq.gz, output.pair.2.fq.gz and output.singles.fq.gz)."
     )))
 }
 
@@ -6518,6 +6533,16 @@ mod tests {
             "xpair.2y.fq"
         );
         assert!(format_fq_oname("output.sam", "pair.1").is_err());
+        assert_eq!(
+            format_fq_oname("o.fastq.zst", "pair.1").unwrap(),
+            "o.pair.1.fastq.zst"
+        );
+        assert_eq!(
+            format_fq_oname("o.fq.xz", "pair.2").unwrap(),
+            "o.pair.2.fq.xz"
+        );
+        let e = format_fq_oname("/dev/stdout", "pair.1").unwrap_err();
+        assert!(e.message.contains("{interleaved}"));
     }
 
     #[test]
