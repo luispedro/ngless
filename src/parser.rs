@@ -113,7 +113,9 @@ pub fn cleanup_indents(toks: &[PosToken]) -> Vec<PosToken> {
 }
 
 /// Parse a full script. `req_version` mirrors the `reqversion` argument: whether the
-/// `ngless "x.y"` header is mandatory.
+/// `ngless "x.y"` header is mandatory. When it is not (an inline script, `ngless -e`), the script
+/// may also start with `import` lines and no version declaration: the header's `version` is then
+/// empty, and the caller fills in the current version.
 pub fn parse_ngless(fname: &str, req_version: bool, input: &str) -> NgResult<Script> {
     let toks = tokenize(fname, input)?;
     let cleaned = cleanup_indents(&toks);
@@ -149,6 +151,7 @@ fn parse_script(p: &mut Parser, fname: &str, req_version: bool, input: &str) -> 
         )
     } else {
         p.opt(|p| p.ngless_header())
+            .or_else(|| p.opt(|p| p.imports_only_header()))
     };
     while p.eol().is_some() {}
     let body = p.nglbody()?;
@@ -1003,6 +1006,25 @@ impl Parser {
         Some(Header { version, modules })
     }
 
+    /// The `import` lines of a script without a version declaration (allowed for an inline
+    /// script). The version is left empty. Fails (consuming nothing) if there are no imports.
+    fn imports_only_header(&mut self) -> Option<Header> {
+        while self.eol().is_some() {}
+        let mut modules = Vec::new();
+        while let Some(m) = self.opt(|p| p.import_mod()) {
+            modules.push(m);
+            while self.eol().is_some() {}
+        }
+        if modules.is_empty() {
+            None
+        } else {
+            Some(Header {
+                version: String::new(),
+                modules,
+            })
+        }
+    }
+
     fn import_mod(&mut self) -> Option<ModInfo> {
         // local import "name" version "ver"
         if let Some(m) = self.opt(|p| {
@@ -1292,6 +1314,30 @@ mod tests {
                 Expression::ConstInt(2)
             ]
         );
+    }
+
+    #[test]
+    fn inline_script_imports_without_version() {
+        let src = "import \"samtools\" version \"1.7\"\nx = 1\n";
+        let script = parse_ngless("inline", false, src).unwrap();
+        assert_eq!(
+            script.header,
+            Some(Header {
+                version: String::new(),
+                modules: vec![ModInfo::Import {
+                    name: "samtools".into(),
+                    version: "1.7".into(),
+                }],
+            })
+        );
+        assert_eq!(script.body.len(), 1);
+        // Without imports, an inline script has no header.
+        assert_eq!(
+            parse_ngless("inline", false, "x = 1\n").unwrap().header,
+            None
+        );
+        // A script file must still declare the version.
+        assert!(parse_ngless("test.ngl", true, src).is_err());
     }
 
     #[test]

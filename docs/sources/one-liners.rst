@@ -14,8 +14,8 @@ report directory by default (unlike when running a script from a file). Pass
 ``--create-report`` (or ``-o``/``--html-report-directory``) to produce one
 anyway.
 
-The version declaration (``ngless "1.7"``) is optional in an inline script,
-*unless* the script imports a module (see `Mapping reads to a FASTA file`_
+The version declaration (``ngless "1.7"``) is optional in an inline script
+(including one that imports modules, see `Mapping reads to a FASTA file`_
 below). An inline script can span several lines: just keep the newlines inside
 the quotes.
 
@@ -182,11 +182,9 @@ By default, NGLess uses bwa::
 
     $ ngless -e 'write(map(fastq("reads.fq.gz"), fafile="ref.fa"), ofile="mapped.bam")'
 
-To use minimap2 instead, the script must import the ``minimap2`` module. A
-script that imports a module must start with the version declaration::
+To use minimap2 instead, the script must import the ``minimap2`` module::
 
-    $ ngless -e 'ngless "1.7"
-    import "minimap2" version "1.7"
+    $ ngless -e 'import "minimap2" version "1.7"
     write(map(fastq("reads.fq.gz"), fafile="ref.fa", mapper="minimap2"), ofile="mapped.bam")'
 
 Sorting a BAM file
@@ -194,6 +192,5 @@ Sorting a BAM file
 
 Similarly, using the `samtools module <stdlib.html#samtools-module>`__::
 
-    $ ngless -e 'ngless "1.7"
-    import "samtools" version "1.7"
+    $ ngless -e 'import "samtools" version "1.7"
     write(samtools_sort(samfile("file.bam")), ofile="sorted.bam")'

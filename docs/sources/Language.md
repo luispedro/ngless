@@ -36,6 +36,9 @@ version declaration:
 
     ngless "1.7"
 
+The version declaration is optional in an inline script (passed on the command
+line with the ``-e`` option), which then uses the current version.
+
 
 ## Module Import Statements
 
@@ -54,7 +57,8 @@ statement, e.g.:
 
     local import "batch" version "1.7"
 
-Import statements MUST immediately follow the version declaration
+Import statements MUST immediately follow the version declaration (or, in an
+inline script without a version declaration, start the script).
 
 ### Blocks
 

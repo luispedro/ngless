@@ -1,0 +1,4 @@
+	reads.fq
+total	11
+aligned	10
+unique	10

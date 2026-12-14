@@ -171,6 +171,15 @@ processing). See :doc:`backwards`.
   afterwards gets a warning. If, at runtime, it has no value, the error says so
   (it used to be reported as an internal error in NGLess).
 
+**Inline scripts:** a script passed with ``-e`` can import modules without
+declaring the version (which was already optional for inline scripts that do not
+import any module). For example::
+
+    ngless -e 'import "samtools" version "1.7"
+    write(samtools_sort(samfile("file.bam")), ofile="sorted.bam")'
+
+Script files must still start with ``ngless "1.7"``.
+
 **Fixes:**
 
 * ``as_reads`` dropped every read that had a supplementary alignment (the

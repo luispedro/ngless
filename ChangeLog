@@ -251,6 +251,10 @@ Version 1.7.0 (unreleased) by luispedro
 	temporary file, as it is read more than once. Before, reading from a
 	pipe failed with a malformed-FASTQ error, and named pipes and process
 	substitutions were reported as files that do not exist.
+	* An inline script (`ngless -e`) can import modules without a version
+	declaration (`ngless -e 'import "samtools" version "1.7" ...'`), as it
+	already could use everything else. A script file must still start with
+	`ngless "1.7"`.
 
 Version 1.6.2 2026-12-08 by luispedro
 

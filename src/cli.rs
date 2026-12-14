@@ -967,6 +967,12 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
     };
 
     let mut script = crate::parser::parse_ngless(&fname, req_version, &text)?;
+    // An inline script may import modules without declaring a version: it uses the current one.
+    if let Some(header) = script.header.as_mut() {
+        if header.version.is_empty() {
+            header.version = format!("{}.{}", LANGUAGE_VERSION.major, LANGUAGE_VERSION.minor);
+        }
+    }
 
     // `-p/--print-last`: wrap the last statement in `write(<expr>, ofile=STDOUT)`, mirroring
     // `wrapPrint` applied right after `parsengless`. Done before type-checking so the injected
