@@ -1,0 +1,2 @@
+ngless "1.7"
+write(as_reads(samfile('input.sam')), ofile='output.fq')

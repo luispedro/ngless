@@ -1238,6 +1238,7 @@ impl Interpreter {
 
         let (mut p1, mut p2, mut s) = (String::new(), String::new(), String::new());
         let (mut has_paired, mut has_single) = (false, false);
+        let mut no_sequence: Vec<&str> = Vec::new();
         let mut i = 0;
         while i < lines.len() {
             // Group consecutive records with the same read name.
@@ -1255,9 +1256,19 @@ impl Interpreter {
                     p2.push_str(&b);
                     has_paired = true;
                 }
-                FQResult::None => {}
+                FQResult::None => no_sequence.push(&lines[i].qname),
             }
             i = j;
+        }
+        if let Some(first) = no_sequence.first() {
+            crate::output::warn(
+                crate::output::current_line(),
+                &format!(
+                    "as_reads: {} read(s) had no sequence information in the SAM/BAM file and \
+                     were skipped (for example, read '{first}').",
+                    no_sequence.len()
+                ),
+            );
         }
 
         let readset = match (has_paired, has_single) {
@@ -4565,37 +4576,29 @@ enum FQResult {
     Paired(String, String),
 }
 
-/// Reconstruct FASTQ text for one read-name group (mirrors `asFQ`).
+/// Reconstruct FASTQ text for one read-name group (mirrors `asFQ`). Each mate's sequence is
+/// taken from its primary record, falling back to a secondary record that carries the sequence.
+/// Supplementary records are never used: their sequence is often hard-clipped (only the part of
+/// the read in that alignment), and they used to make the whole read disappear, as a single-end
+/// read with a supplementary alignment then had two records and neither was tagged as a mate.
 fn as_fq(group: &[&SamLine]) -> FQResult {
-    let with_seq: Vec<&SamLine> = group.iter().copied().filter(|l| l.has_sequence()).collect();
-    let tagged = as_fq_collect(&with_seq);
-    match tagged.as_slice() {
-        [(_, b)] => FQResult::Single(b.clone()),
-        [(1, a), (2, b)] => FQResult::Paired(a.clone(), b.clone()),
-        [(2, b), (1, a)] => FQResult::Paired(a.clone(), b.clone()),
-        _ => FQResult::None,
+    let mut candidates: Vec<&SamLine> = group
+        .iter()
+        .copied()
+        .filter(|l| l.has_sequence() && !l.is_supplementary())
+        .collect();
+    // Stable sort: primary records first, otherwise in file order.
+    candidates.sort_by_key(|l| l.is_secondary());
+    let mate1 = candidates.iter().find(|l| l.is_first_in_pair());
+    let mate2 = candidates.iter().find(|l| l.is_second_in_pair());
+    match (mate1, mate2) {
+        (Some(a), Some(b)) => FQResult::Paired(as_fq1(a), as_fq1(b)),
+        (Some(a), None) | (None, Some(a)) => FQResult::Single(as_fq1(a)),
+        (None, None) => match candidates.first() {
+            Some(l) => FQResult::Single(as_fq1(l)),
+            None => FQResult::None,
+        },
     }
-}
-
-/// Tag each sequence-bearing record as mate 1, mate 2 or a singleton (mirrors `asFQ'`): a lone
-/// record is always a singleton (tag 3); otherwise the first first-in-pair and first
-/// second-in-pair records are taken.
-fn as_fq_collect(lines: &[&SamLine]) -> Vec<(i32, String)> {
-    if lines.len() == 1 {
-        return vec![(3, as_fq1(lines[0]))];
-    }
-    let mut out = Vec::new();
-    let (mut seen1, mut seen2) = (false, false);
-    for l in lines {
-        if l.is_first_in_pair() && !seen1 {
-            out.push((1, as_fq1(l)));
-            seen1 = true;
-        } else if l.is_second_in_pair() && !seen2 {
-            out.push((2, as_fq1(l)));
-            seen2 = true;
-        }
-    }
-    out
 }
 
 /// Name of a parallel-module list entry: the string itself, or a read set's name (mirrors the

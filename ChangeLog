@@ -231,6 +231,11 @@ Version 1.7.0 (unreleased) by luispedro
 	`ocean-short` demo files load as single-end unless renamed, and fixed the
 	warnings of the strict documentation build (which is now enforced on Read
 	the Docs).
+	* `as_reads` no longer drops reads that have a supplementary alignment
+	(SAM flag 0x800, as output by bwa for chimeric reads). The sequence of
+	each read (or mate) is taken from its primary alignment; supplementary
+	alignments, whose sequence may be hard-clipped, are never used. Reads
+	without any sequence in the SAM/BAM file are reported in a warning.
 
 Version 1.6.2 2026-12-08 by luispedro
 

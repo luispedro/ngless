@@ -87,6 +87,17 @@ impl SamLine {
         self.flag & 0x80 != 0
     }
 
+    /// Flag bit 0x100: a secondary alignment.
+    pub fn is_secondary(&self) -> bool {
+        self.flag & 0x100 != 0
+    }
+
+    /// Flag bit 0x800: a supplementary alignment (one part of a chimeric alignment). Its sequence
+    /// is often hard-clipped, so it may hold only part of the read.
+    pub fn is_supplementary(&self) -> bool {
+        self.flag & 0x800 != 0
+    }
+
     /// Look up an integer optional tag (mirrors `samIntTag`): a tab-separated field of the form
     /// `XX:i:<int>`. Returns `None` when absent, not an integer tag, or malformed (e.g. `NM:i`
     /// with no value, or a value that is not a whole in-range integer).

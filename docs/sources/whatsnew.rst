@@ -173,6 +173,12 @@ processing). See :doc:`backwards`.
 
 **Fixes:**
 
+* ``as_reads`` dropped every read that had a supplementary alignment (the
+  extra records that mappers such as bwa output for chimeric reads): about 10%
+  of the reads in the bwa output used in the NGLess tests. Each read is now taken
+  from its primary alignment, and supplementary alignments (whose sequence may
+  be only part of the read) are never used. Reads that have no sequence in the
+  SAM/BAM file are now reported in a warning. See :doc:`backwards`.
 * Parsing no longer takes exponential time with nested brackets or parentheses
   (a line with 20 nested ``[`` used to take minutes), and a script with very
   deeply nested expressions (thousands of levels) is an error instead of

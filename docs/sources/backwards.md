@@ -162,6 +162,13 @@ be updated to declare `ngless "1.7"` to run.
   directory names) changed, as the version declaration is part of the hashed
   script. They remain deterministic, but are not meant to be stable across
   versions.
+- `as_reads` outputs every read that has a sequence in the SAM/BAM file
+  (since NGLess 1.7). Before, a read with a supplementary alignment (SAM flag
+  `0x800`) was silently dropped, and a single-end read with a secondary
+  alignment that included the sequence was dropped as well. Each read is now
+  taken from its primary alignment (or, if that has no sequence, from a
+  secondary alignment); supplementary alignments are never used, as their
+  sequence may be hard-clipped.
 
 ## NGLess 1.6
 
