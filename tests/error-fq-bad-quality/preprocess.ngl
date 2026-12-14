@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 input = fastq('sample.fq', encoding={64})
 input = preprocess(input) using |read|:
     read = substrim(read, min_quality=20)

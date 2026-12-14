@@ -1143,7 +1143,7 @@ mod tests {
         let script = parse_ngless(
             "test",
             true,
-            "ngless \"1.6\"\ninput = fastq(\"a.fq\")\ninput = preprocess(input) using |r|:\n    \
+            "ngless \"1.7\"\ninput = fastq(\"a.fq\")\ninput = preprocess(input) using |r|:\n    \
              r = substrim(r, min_quality=25)\nwrite(r, ofile=\"o.fq\")\n",
         )
         .unwrap();
@@ -1155,7 +1155,7 @@ mod tests {
         );
         // Inside the block, it is fine.
         is_ok(
-            "ngless \"1.6\"\ninput = fastq(\"a.fq\")\ninput = preprocess(input) using |r|:\n    \
+            "ngless \"1.7\"\ninput = fastq(\"a.fq\")\ninput = preprocess(input) using |r|:\n    \
                r = substrim(r, min_quality=25)\nwrite(input, ofile=\"o.fq\")\n",
         );
     }
@@ -1164,24 +1164,24 @@ mod tests {
     /// come back as an internal ("please report this bug") error.
     #[test]
     fn bare_top_level_expression() {
-        is_error("ngless '1.6'\nx = 5\n-3\n");
-        is_error("ngless '1.6'\nx = 5\nx\n");
-        is_error("ngless '1.6'\nx = 5\nx + 1\n");
-        is_error("ngless '1.6'\ndiscard\n");
-        is_error("ngless '1.6'\nif True:\n    1 + 1\n");
+        is_error("ngless '1.7'\nx = 5\n-3\n");
+        is_error("ngless '1.7'\nx = 5\nx\n");
+        is_error("ngless '1.7'\nx = 5\nx + 1\n");
+        is_error("ngless '1.7'\ndiscard\n");
+        is_error("ngless '1.7'\nif True:\n    1 + 1\n");
     }
 
     #[test]
     fn statements_are_accepted() {
-        is_ok("ngless '1.6'\nx = 5 - 3\nprint(x)\n");
-        is_ok("ngless '1.6'\nif True:\n    print(1)\nelse:\n    print(2)\n");
+        is_ok("ngless '1.7'\nx = 5 - 3\nprint(x)\n");
+        is_ok("ngless '1.7'\nif True:\n    print(1)\nelse:\n    print(2)\n");
     }
 
     /// Inside a block, `discard`/`continue` are statements but a bare expression still is not.
     #[test]
     fn bare_expression_inside_block() {
-        is_ok("ngless '1.6'\ninput = fastq('input.fq')\ninput = preprocess(input) using |read|:\n    if len(read) < 20:\n        discard\n");
-        is_error("ngless '1.6'\ninput = fastq('input.fq')\ninput = preprocess(input) using |read|:\n    len(read)\n");
+        is_ok("ngless '1.7'\ninput = fastq('input.fq')\ninput = preprocess(input) using |read|:\n    if len(read) < 20:\n        discard\n");
+        is_error("ngless '1.7'\ninput = fastq('input.fq')\ninput = preprocess(input) using |read|:\n    len(read)\n");
     }
 
     #[test]
@@ -1393,7 +1393,7 @@ mod tests {
         // check must still fire (and only once, even though two files are written there).
         let p = temp_fastq("missingodir");
         let txt = format!(
-            "ngless '1.6'\nOUT = '/no/such/dir'\ninput = fastq('{}')\nwrite(input, ofile=OUT </> input.name() + '.fq.gz')\nwrite(input, ofile=OUT </> input.name() + '.2.fq.gz')\n",
+            "ngless '1.7'\nOUT = '/no/such/dir'\ninput = fastq('{}')\nwrite(input, ofile=OUT </> input.name() + '.fq.gz')\nwrite(input, ofile=OUT </> input.name() + '.2.fq.gz')\n",
             p.display(),
         );
         let script = parse_ngless("test", true, &txt).unwrap();
@@ -1412,7 +1412,7 @@ mod tests {
         let p = temp_fastq("odir");
         let dir = std::env::temp_dir();
         let txt = format!(
-            "ngless '1.6'\nOUT = '{}'\ninput = fastq('{}')\nwrite(input, ofile=OUT </> input.name() + '.fq.gz')\n",
+            "ngless '1.7'\nOUT = '{}'\ninput = fastq('{}')\nwrite(input, ofile=OUT </> input.name() + '.fq.gz')\n",
             dir.display(),
             p.display(),
         );
@@ -1427,7 +1427,7 @@ mod tests {
         // Nothing is statically known about the directory here, so no check can be made.
         let p = temp_fastq("nodir");
         let txt = format!(
-            "ngless '1.6'\ninput = fastq('{}')\nwrite(input, ofile=input.name() + '.fq.gz')\n",
+            "ngless '1.7'\ninput = fastq('{}')\nwrite(input, ofile=input.name() + '.fq.gz')\n",
             p.display(),
         );
         let script = parse_ngless("test", true, &txt).unwrap();
@@ -1442,7 +1442,7 @@ mod tests {
             let script = parse_ngless(
                 "test",
                 true,
-                &format!("ngless '1.6'\nOUT = 'outputs'\nprint({txt})\n"),
+                &format!("ngless '1.7'\nOUT = 'outputs'\nprint({txt})\n"),
             )
             .unwrap();
             let e = match &script.body[1].1 {

@@ -13,7 +13,7 @@ Filtering reads based on quality is performed with the ``preprocess`` function,
 which takes a block of code. This block of code will be executed for each read.
 For example::
 
-    ngless "1.6"
+    ngless "1.7"
 
     input = fastq('input.fq.gz')
 

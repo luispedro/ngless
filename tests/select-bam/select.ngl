@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 
 mapped = samfile('input.bam')
 mapped_plus = select(mapped, keep_if=[{mapped}])

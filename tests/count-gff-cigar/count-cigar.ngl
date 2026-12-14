@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 
 single = samfile('single.sam')
 paired = samfile('paired.sam')

@@ -14,8 +14,8 @@ version: 1.0.0
 
 NGLess is a domain-specific language (DSL) for next-generation sequencing (NGS) data processing, with a focus on metagenomics. It has a Pythonesque syntax with Ruby-like blocks, is statically typed with type inference, and emphasizes reproducibility and error checking.
 
-**Current version**: 1.6.2 (released 8 December 2026)
-**Language version**: `1.6` — the *only* version this build accepts. Declaring anything else (including the older `"1.5"`) is a hard error.
+**Current version**: 1.7.0 (not yet released; the latest release is 1.6.2, 8 December 2026)
+**Language version**: `1.7` — the *only* version this build accepts. Declaring anything else (including the older `"1.6"` and `"1.5"`) is a hard error.
 **Implementation**: Rust (the Haskell implementation was removed in 1.6; the Rust code at the repository root is the sole, supported implementation)
 **Repository**: https://github.com/ngless-toolkit/ngless
 
@@ -32,8 +32,8 @@ For developer/contributor information (building, source layout, adding functions
 Every NGLess script starts with a version declaration, followed by optional imports, then the body:
 
 ```ngless
-ngless "1.6"
-import "parallel" version "1.6"
+ngless "1.7"
+import "parallel" version "1.7"
 
 input = fastq('sample.fq.gz')
 input = preprocess(input) using |read|:
@@ -60,7 +60,7 @@ write(counts, ofile='output.tsv')
 - Assign a variable in *every* branch (or before the `if`) if it is used afterwards: a variable assigned only in some branches gets a validation warning and fails at runtime if no assigning branch ran
 - A function call's result cannot be indexed directly: assign it to a variable first
 
-**Module imports:** built-in modules now track the language version, so import them at `version "1.6"`.
+**Module imports:** built-in modules now track the language version, so import them at `version "1.7"`.
 Older version strings (e.g. `"1.1"` for `parallel`) still load — with the *latest* behaviour — but print a
 deprecation warning.
 
@@ -189,7 +189,7 @@ Args: `reference=` (builtin or module-provided name), `fafile=` (FASTA path), `m
 `mapper=` (`'bwa'` or `'minimap2'`), `block_size_megabases=Int`, `__extra_args=[String]`
 
 `mode_all=True` passes `-a` to bwa (report all alignments). Using minimap2 requires *both*
-`import "minimap2" version "1.6"` and `mapper="minimap2"`.
+`import "minimap2" version "1.7"` and `mapper="minimap2"`.
 
 **Low-memory mode**: `block_size_megabases=N` splits a large reference into blocks of roughly `N`
 megabases, maps against each in turn and combines the results, so a large catalog can be used on a
@@ -375,8 +375,8 @@ write(counts, ofile='output.tsv', auto_comments=[{date}, {script}, {hash}], comm
 ### parallel
 
 ```ngless
-ngless "1.6"
-import "parallel" version "1.6"
+ngless "1.7"
+import "parallel" version "1.7"
 
 samples = readlines('samples.txt')
 current = run_for_all(samples)
@@ -421,7 +421,7 @@ collect(counts, current=sample, allneeded=samples, ofile='output.tsv')
 ### samtools
 
 ```ngless
-import "samtools" version "1.6"
+import "samtools" version "1.7"
 sorted = samtools_sort(mapped)                          # by coordinate (default)
 sorted = samtools_sort(mapped, by={name})               # by name
 regional = samtools_view(mapped, bed_file='regions.bed') # filter by BED
@@ -430,7 +430,7 @@ regional = samtools_view(mapped, bed_file='regions.bed') # filter by BED
 ### batch
 
 ```ngless
-import "batch" version "1.6"
+import "batch" version "1.7"
 ```
 
 Exposes no functions; it reads the batch scheduler's environment (`LSB_JOBINDEX`, `SGE_TASK_ID`,
@@ -440,7 +440,7 @@ two constants: `JOBINDEX_OR_0` (Integer; `0` when not under a scheduler) and `JO
 ### minimap2
 
 ```ngless
-import "minimap2" version "1.6"
+import "minimap2" version "1.7"
 ```
 
 Exposes no functions; importing it activates the minimap2 mapper for `map()`.
@@ -461,9 +461,9 @@ The legacy built-in `motus`/`soap` modules were removed: a plain `import "motus"
 error, but `local import "motus"` (loading the downloaded `motus.ngm` external module) is the supported
 way to run motus.
 
-**Version strings**: built-in modules track the NGLess version (`version "1.6"`), but external
+**Version strings**: built-in modules track the NGLess version (`version "1.7"`), but external
 modules carry their *own* versions — e.g. `import "igc" version "0.0"`. Do not "fix" an external
-module's version to `1.6`.
+module's version to `1.7`.
 
 See `docs/sources/modules.md` for the full `module.yaml` specification.
 
@@ -476,7 +476,7 @@ conda install -c bioconda ngless        # recommended; pulls in bwa/samtools/min
 ```
 
 With [pixi](https://pixi.sh), create a directory containing a manifest named exactly `pixi.toml`
-with `ngless = ">=1.6.0,<2"` under `[dependencies]` (channels: `conda-forge` and bioconda), then
+with `ngless = ">=1.7.0,<2"` under `[dependencies]` (channels: `conda-forge` and bioconda), then
 `pixi install`. A ready-made copy is `pixi_install_ngless.toml` in the repository.
 
 From source: `git clone https://github.com/ngless-toolkit/ngless && cd ngless && cargo build
@@ -559,7 +559,7 @@ over a bare `drop_if=[{mapped}]` when filtering against a host or contaminant ge
 ### Metagenomics profiling (single sample)
 
 ```ngless
-ngless "1.6"
+ngless "1.7"
 input = paired('sample.1.fq.gz', 'sample.2.fq.gz')
 input = preprocess(input) using |read|:
     read = substrim(read, min_quality=25)
@@ -579,8 +579,8 @@ write(counts, ofile='functional_profile.tsv')
 ### Parallel multi-sample processing
 
 ```ngless
-ngless "1.6"
-import "parallel" version "1.6"
+ngless "1.7"
+import "parallel" version "1.7"
 
 current = run_for_all(readlines('samples.txt'))
 input = load_fastq_directory("data/" + current)
@@ -595,7 +595,7 @@ collect(count(mapped, features=['seqname']), ofile='all_counts.tsv.gz')
 ### Assembly + gene prediction
 
 ```ngless
-ngless "1.6"
+ngless "1.7"
 input = fastq('sample.fq.gz')
 contigs = assemble(input)
 write(contigs, ofile='contigs.fna')
@@ -611,9 +611,9 @@ write(count(mapped, features=['seqname']), ofile='contig_counts.tsv')
 
 1. **Indexing a function call's result** is not supported: use `xs = readlines(f)` then `xs[0]`,
    never `readlines(f)[0]`.
-2. **Wrong version declaration**: the first non-comment line must be `ngless "1.6"`. `ngless "1.5"` (and
+2. **Wrong version declaration**: the first non-comment line must be `ngless "1.7"`. `ngless "1.6"` (and
    every other version) is a hard error in this build — there is no compatibility mode.
-3. **Old module import versions**: `import "parallel" version "1.1"` still works but warns; use `"1.6"`.
+3. **Old module import versions**: `import "parallel" version "1.1"` still works but warns; use `"1.7"`.
    This applies to *built-in* modules only — external modules keep their own versions
    (`import "igc" version "0.0"`).
 4. **Using tabs**: only spaces allowed (4-space indent)
@@ -636,5 +636,5 @@ write(count(mapped, features=['seqname']), ofile='contig_counts.tsv')
     so any edit (whitespace included) forces every sample to be reprocessed
 15. **Missing external tools**: bwa/samtools/minimap2/prodigal/megahit are not bundled; install them (e.g.
     via conda/pixi) and check with `ngless --check-install`
-16. **The `{hash}` auto-comment value changed in 1.6**: it is an internal, content-addressed identifier and
+16. **The `{hash}` auto-comment value changed in 1.6 and 1.7**: it is an internal, content-addressed identifier and
     is not comparable across releases

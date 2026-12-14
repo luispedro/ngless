@@ -1,4 +1,4 @@
-ngless "1.6"
+ngless "1.7"
 
 write(paired("pair.1.fq", "pair.2.fq", singles="singles.fq"),
         ofile=STDOUT,

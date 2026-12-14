@@ -23,8 +23,8 @@ have and ngless will figure everything out.
 
 For example
 
-    ngless "1.6"
-    import "parallel" version "1.6"
+    ngless "1.7"
+    import "parallel" version "1.7"
 
     samples = ['Sample1', 'Sample2', 'Sample3']
     current = run_for_all(samples)
@@ -76,8 +76,8 @@ Alternatively, `set_parallel_tag(tag)` sets the tag for all the subsequent
 takes a list of samples (such as the result of `load_sample_list`; see [YAML
 sample lists](yaml-list.md)) and returns one of them:
 
-    ngless "1.6"
-    import "parallel" version "1.6"
+    ngless "1.7"
+    import "parallel" version "1.7"
     input = run_for_all_samples(load_sample_list('samples.yaml'))
 
 The sample name (`input.name()`) is used for the lock files.
@@ -91,8 +91,8 @@ potentially more complex.
 element. It has the exact same locking mechanism as `run_for_all` and using it
 is very similar:
 
-    ngless "1.6"
-    import "parallel" version "1.6"
+    ngless "1.7"
+    import "parallel" version "1.7"
 
     samples = ['Sample1', 'Sample2', 'Sample3']
     current = lock1(samples)
@@ -117,8 +117,8 @@ applies to the whole script).
 
 #### Full "parallel" example
 
-    ngless "1.6"
-    import "parallel" version "1.6"
+    ngless "1.7"
+    import "parallel" version "1.7"
 
     sample = lock1(readlines('input.txt'))
     input = fastq(sample)
@@ -167,7 +167,7 @@ of paired-end reads) are written one file at a time.
 
 ## Batch module
 
-    import "batch" version "1.6"
+    import "batch" version "1.7"
 
 This module helps with running NGLess as part of an array job on an HPC
 cluster. Importing it has two effects:
@@ -186,8 +186,8 @@ cluster. Importing it has two effects:
 
 For example:
 
-    ngless "1.6"
-    import "batch" version "1.6"
+    ngless "1.7"
+    import "batch" version "1.7"
 
     samples = readlines('samples.txt')
     if not JOBINDEX_VALID:
@@ -199,8 +199,8 @@ For example:
 This module exposes two samtools functionalities: sorting (`samtools_sort`) and
 selecting reads in regions of interest (`samtools_view`).
 
-    ngless '1.6'
-    import "samtools" version "1.6"
+    ngless '1.7'
+    import "samtools" version "1.7"
     input = samfile('input.bam')
     sam_regions = samtools_view(input, bed_file="interesting_regions.bed")
     write(sam_regions, ofile='interesting.sam')
@@ -208,8 +208,8 @@ selecting reads in regions of interest (`samtools_view`).
 `samtools_view :: mappedreadset -> mappedreadset` returns a subset of the
 mapped reads that overlap with the regions specified in the BED file.
 
-    ngless '1.6'
-    import "samtools" version "1.6"
+    ngless '1.7'
+    import "samtools" version "1.7"
     to_sort = samfile('input.bam')
     sorted = samtools_sort(to_sort)
     name_sorted = samtools_sort(to_sort, by={name})
@@ -227,7 +227,7 @@ the visible behaviour, only make the computation faster).
 
 ## Mocat module
 
-    import "mocat" version "1.6"
+    import "mocat" version "1.7"
 
 This is a [MOCAT](http://vm-lux.embl.de/~kultima/MOCAT) compatibility layer to
 make it easier to adapt projects from MOCAT to ngless.
@@ -239,8 +239,8 @@ make it easier to adapt projects from MOCAT to ngless.
 
 Example usage:
 
-    ngless "1.6"
-    import "mocat" version "1.6"
+    ngless "1.7"
+    import "mocat" version "1.7"
 
     sample = load_mocat_sample('Sample1')
     mapped = map(sample, fafile='data/catalog.padded.fna')

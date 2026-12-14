@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 # `kept` and `alias` share the same temporary file. `kept` is not used after its write, but the
 # write must not move that file away: `alias` is written afterwards.
 mapped = samfile('input.sam')

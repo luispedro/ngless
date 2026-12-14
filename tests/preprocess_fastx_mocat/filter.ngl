@@ -1,4 +1,4 @@
-ngless "1.6"
+ngless "1.7"
 
 input = paired('input.1.fq.gz', 'input.2.fq.gz')
 

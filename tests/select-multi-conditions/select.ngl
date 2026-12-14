@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 input = samfile('input.sam')
 selected = select(input, keep_if=[{mapped}, {unique}])
 write(selected, ofile='output.selected.mapped_unique.sam')

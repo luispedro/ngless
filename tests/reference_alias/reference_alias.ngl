@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 input = fastq('sample.fq')
 mapped = map(input,reference='Saccharomyces_cerevisiae_R64-1-1')
 write(mapped, ofile='output.sam')

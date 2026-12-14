@@ -58,7 +58,7 @@ top, matching the existing tab-indented `* ...` style.
 
 The pipeline is, in order:
 
-**load → tokenize → parse → version gate (== 1.6) → type check → validate → transform → interpret**
+**load → tokenize → parse → version gate (== 1.7) → type check → validate → transform → interpret**
 
 Entry: `src/main.rs` → `lib.rs::run` (handles `--version*`, `--help`, `--check-install`,
 `--print-path`, `--debug-parse`) → `cli.rs::run_cli` / `run_script` drives the pipeline above.

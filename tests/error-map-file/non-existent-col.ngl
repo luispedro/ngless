@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 mapped = samfile('basic.sam')
 
 # The first count() function is correct, but the second one contains an error

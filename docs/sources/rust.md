@@ -36,28 +36,30 @@ to::
 For most scripts, that is the only change required (see *Known changes* below
 for the exceptions).
 
-The Rust build supports a **single** language version, `1.6`. Declaring any
-other version — including `ngless "1.5"` — is now a **hard error**, not a
-warning. Update the version statement at the top of your scripts to `ngless
-"1.6"`.
+The Rust build supports a **single** language version: `1.6` for NGLess 1.6,
+and `1.7` for NGLess 1.7. Declaring any other version — including `ngless
+"1.5"` — is now a **hard error**, not a warning. Update the version statement
+at the top of your scripts to the current version (`ngless "1.7"`; see [the
+list of language changes](backwards.md) for what changed in 1.7).
 
 ### Module imports
 
 The built-in modules (`parallel`, `samtools`, `mocat`, …) now track the ngless
-version too. Going forward, import them at version `1.6`::
+version too. Going forward, import them at the same version as the script::
 
-    import "parallel" version "1.6"
-    import "samtools" version "1.6"
+    import "parallel" version "1.7"
+    import "samtools" version "1.7"
 
 Older module versions are still accepted (with the latest behaviour), but
-importing one prints a deprecation warning suggesting you update to `1.6`.
+importing one prints a deprecation warning suggesting you update to `1.7`.
 
 ## Version support
 
-| Declared version | Rust build (1.6+) behaviour                    |
+| Declared version | NGLess 1.7 behaviour                            |
 |------------------|------------------------------------------------|
-| `1.6`            | Runs (current version).                         |
-| `1.5`            | **Rejected**: update the script to `1.6`.       |
+| `1.7`            | Runs (current version).                         |
+| `1.6`            | **Rejected**: update the script to `1.7`.       |
+| `1.5`            | **Rejected**: update the script to `1.7`.       |
 | `1.0`–`1.4`      | **Rejected**: use an older NGLess, or update.   |
 | `0.x`            | **Rejected**: use an older NGLess, or update.   |
 

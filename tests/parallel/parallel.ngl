@@ -1,4 +1,4 @@
-ngless "1.6"
+ngless "1.7"
 import "parallel" version "0.6"
 
 allsamples = readlines('input.txt')

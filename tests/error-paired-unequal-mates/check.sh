@@ -16,7 +16,7 @@ gen() {
 tdir=$(mktemp -d)
 trap 'rm -rf "$tdir"' EXIT
 run() {
-    printf "ngless '1.6'\ninput = paired('%s', '%s')\ninput = preprocess(input) using |read|:\n    read = substrim(read, min_quality=20)\nwrite(input, ofile='%s/out.fq')\n" \
+    printf "ngless '1.7'\ninput = paired('%s', '%s')\ninput = preprocess(input) using |read|:\n    read = substrim(read, min_quality=20)\nwrite(input, ofile='%s/out.fq')\n" \
         "$1" "$2" "$tdir" > "$tdir/script.ngl"
     shift 2
     "$NGLESS_BIN" --quiet -t "$tdir" "$@" "$tdir/script.ngl" > "$tdir/stdout" 2> "$tdir/stderr"

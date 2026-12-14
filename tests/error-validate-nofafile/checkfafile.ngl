@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 input = fastq('sample.fq')
 mapped = map(input, fafile='nope')
 write(mapped, ofile='output.sam')

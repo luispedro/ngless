@@ -8,7 +8,7 @@
 //! ([`tokens`]) → parse ([`parser`] → [`ast`]) → version gate → type check ([`types`]) →
 //! validate ([`validation`]) → transform ([`transform`]) → interpret ([`interpret`]).
 //!
-//! Only `ngless "1.6"` scripts are accepted. Output is checked against the functional test
+//! Only `ngless "1.7"` scripts are accepted. Output is checked against the functional test
 //! suite under `tests/` (`NGLESS_BIN=<this binary> ./run-tests.sh`). Most of its committed
 //! `expected.*` files were produced by the former Haskell binary, so output generally matches
 //! it, but byte-for-byte parity with Haskell is no longer a goal: the requirement is that output
@@ -54,9 +54,9 @@ pub mod values;
 /// Version strings and the `--version*` output format (originally modelled on `NGLess/Version.hs`
 /// and `Execs/Main.hs`).
 pub mod version {
-    pub const VERSION_STR: &str = "1.6.2";
-    pub const VERSION_STR_LONG: &str = "1.6.2";
-    pub const DATE_STR: &str = "8 December 2026";
+    pub const VERSION_STR: &str = "1.7.0";
+    pub const VERSION_STR_LONG: &str = "1.7.0";
+    pub const DATE_STR: &str = "unreleased";
 
     /// `--version` / `-V` output.
     pub fn version_line() -> String {
@@ -136,7 +136,7 @@ pub(crate) fn help_text() -> String {
          \x20 -h, --help                     Print this help message and exit\n\
          \n\
          Long options also accept --option=value. Short options may be bundled and joined to\n\
-         their value (-nq, -j4, -nj4, -vfull, -pe 'ngless \"1.6\"; print(1)').\n\
+         their value (-nq, -j4, -nj4, -vfull, -pe 'ngless \"1.7\"; print(1)').\n\
          \n\
          ngless v{ver} (C) NGLess Authors 2013-2026\n\
          For more information:\n\
@@ -367,14 +367,14 @@ mod tests {
 
     #[test]
     fn version_short_is_plain_string() {
-        assert_eq!(version::VERSION_STR, "1.6.2");
+        assert_eq!(version::VERSION_STR, "1.7.0");
     }
 
     #[test]
     fn version_line_matches_haskell_format() {
         assert_eq!(
             version::version_line(),
-            "ngless v1.6.2 (release date: 8 December 2026)"
+            "ngless v1.7.0 (release date: unreleased)"
         );
     }
 
@@ -382,7 +382,7 @@ mod tests {
     fn version_debug_line_format() {
         assert_eq!(
             version::version_debug_line(),
-            "ngless v1.6.2 (full version: 1.6.2; release date: 8 December 2026)"
+            "ngless v1.7.0 (full version: 1.7.0; release date: unreleased)"
         );
     }
 

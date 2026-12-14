@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 
 write(samfile('input.sam'), ofile='output.sam.gz')
 write(samfile('input.bam'), ofile='output.from.bam.sam.gz')

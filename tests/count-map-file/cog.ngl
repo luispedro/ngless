@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 mapped = samfile('basic.sam')
 
 counted = count(mapped, features=['ko'], multiple={all1}, functional_map='122_DCM_0d2-0d45_scaffold97490_1_gene122702.map')

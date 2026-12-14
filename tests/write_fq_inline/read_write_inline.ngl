@@ -1,2 +1,2 @@
-ngless '1.6'
+ngless '1.7'
 write(fastq('short.fq'), ofile='output.fq')

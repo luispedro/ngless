@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 
 # Reads can only be sliced (read[a:b]): a single index used to pass validation
 # and then fail at runtime

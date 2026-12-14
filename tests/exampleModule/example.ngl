@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 import "example" version "1.0"
 
 input = fastq('sample.fq')

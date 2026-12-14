@@ -7,8 +7,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 NGLess is a domain-specific language for NGS (next-generation sequencing) data processing,
 aimed at metagenomics pipelines (FASTQ preprocessing → mapping → feature counting). The
 `.ngl` script language is versioned; scripts declare a version on their first line. This build
-supports exactly **one** language version, `ngless "1.6"` — declaring any other version
-(including the older `"1.5"`) is a hard error (see `LANGUAGE_VERSION` in `cli.rs`).
+supports exactly **one** language version, `ngless "1.7"` — declaring any other version
+(including the older `"1.6"`) is a hard error (see `LANGUAGE_VERSION` in `cli.rs`).
 
 **Implementation status (important):** NGLess was rewritten from Haskell to Rust. As of the
 1.6 release the Haskell implementation was *completely removed* and the Rust code at the repo
@@ -17,8 +17,10 @@ are **stale** — they still describe features as "deferred to a later milestone
 even where the Rust code fully implements them. Do not trust those; treat the Rust code as the
 full implementation. `rust-migration.md` is the most
 accurate status doc (all 111 functional tests pass against the Rust binary). Current crate
-version is `1.6.2` (see `Cargo.toml`), released 8 December 2026 (1.6.0, released 4 August
-2026, was the first stable release of the 1.6 series).
+version is `1.7.0` (see `Cargo.toml`), **not yet released** (`DATE_STR` is `"unreleased"`); the
+latest release is 1.6.2, released 8 December 2026. Language version 1.7 replaced 1.6: built-in
+modules are imported at `version "1.7"`, and `"1.6"` imports still load with a deprecation warning
+(`PREVIOUS_MODULE_VERSIONS` in `modules.rs`).
 
 ## Build & test
 
@@ -98,7 +100,7 @@ which hides the header).
 
 The execution pipeline (mirrors the Haskell `DefaultMode` flow) is, in order:
 
-**load → tokenize → parse → version gate (== 1.6) → type check → validate → transform → interpret**
+**load → tokenize → parse → version gate (== 1.7) → type check → validate → transform → interpret**
 
 Entry: `src/main.rs` → `lib.rs::run` (handles `--version*`, `--help`, `--check-install`,
 `--print-path`, `--debug-parse`) → `cli.rs::run_cli` / `run_script` drives the pipeline above.

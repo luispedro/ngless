@@ -35,8 +35,8 @@ Using minimap2
 You can use minimap2 as an alternative mapper by importing the minimap2 module
 and passing ``mapper="minimap2"``::
 
-    ngless "1.6"
-    import "minimap2" version "1.6"
+    ngless "1.7"
+    import "minimap2" version "1.7"
 
     input = ....
 

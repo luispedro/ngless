@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 import "samtools" version "0.1"
 
 mapped = samfile('sample.sam.gz')

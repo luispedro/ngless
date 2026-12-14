@@ -4,26 +4,17 @@ Every NGLess script declares a language version on its first line. This page
 documents the changes in behaviour introduced by each version so that you can
 understand what a script written for an older version expected.
 
-Note that, since 1.6.0, NGLess supports exactly one language version, `1.6`. Older
-versions are documented here for reference, but scripts must be updated to
-declare `ngless "1.6"` to run.
+Note that, since 1.6.0, NGLess supports exactly one language version: `1.7` in
+NGLess 1.7. Older versions are documented here for reference, but scripts must
+be updated to declare `ngless "1.7"` to run.
 
-## NGLess 1.6
+## NGLess 1.7
 
-- NGLess is now based on a [Rust implementation](rust.md) (previous versions
-  were written in Haskell). Update your version declaration to `ngless "1.6"`;
-  earlier versions are no longer supported.
-- Binary operators follow the usual precedence rules and group to the left
-  (since NGLess 1.6.1; see [the language description](Language.md)). Before,
-  they had no relative precedence and grouped to the right, so `2 * 3 + 1` was
-  8 (it is now 7). The binary subtraction operator (`-`) was also added in
-  1.6.1.
-- SAM lines with only the 11 mandatory columns (no optional fields) keep their
-  qualities (since NGLess 1.6.2). Before, the qualities were read as an
-  optional field, so `as_reads()` produced reads with empty qualities and
-  `select` wrote such lines back with an empty `QUAL` column followed by the
-  qualities. SAM files produced by mappers always include optional fields and
-  are not affected.
+- Scripts declare `ngless "1.7"`, and built-in modules are imported at
+  version `1.7` (`import "parallel" version "1.7"`). `ngless "1.6"` (and
+  older) scripts are rejected: the changes below can change the results of a
+  1.6 script, so its version declaration must be updated on purpose. Built-in
+  modules imported at `1.6` still load, with a deprecation warning.
 - The run header lists the citations declared by external modules, and
   `map()` cites only the mapper it uses (since NGLess 1.7). Before, external
   module citations were ignored, even though the module documentation said
@@ -108,7 +99,6 @@ declare `ngless "1.6"` to run.
   (`read[5]`; reads can only be sliced), and slicing a list (`xs[0:2]`). These
   always failed at runtime, but a script with one of them in a branch that was
   never executed used to run.
-- The deprecated `strand` argument to `count()` was removed (use `sense`).
 - `count()` with a `gff_file` follows htseq-count (since NGLess 1.7). Before:
   - A read was taken to cover as many reference positions as its sequence has
     bases, starting at its alignment position. Soft-clipped bases and
@@ -168,6 +158,28 @@ declare `ngless "1.6"` to run.
   1.7). Before, quiet verbosity only silenced the messages printed to standard
   error. To keep the header, do not use `--quiet`; to hide only the header,
   use `--no-header`. The citations are also listed in the HTML report.
+- The values of the `{hash}` auto-comment (and of the `parallel` module's lock
+  directory names) changed, as the version declaration is part of the hashed
+  script. They remain deterministic, but are not meant to be stable across
+  versions.
+
+## NGLess 1.6
+
+- NGLess is now based on a [Rust implementation](rust.md) (previous versions
+  were written in Haskell). Update your version declaration to `ngless "1.6"`;
+  earlier versions are no longer supported.
+- Binary operators follow the usual precedence rules and group to the left
+  (since NGLess 1.6.1; see [the language description](Language.md)). Before,
+  they had no relative precedence and grouped to the right, so `2 * 3 + 1` was
+  8 (it is now 7). The binary subtraction operator (`-`) was also added in
+  1.6.1.
+- SAM lines with only the 11 mandatory columns (no optional fields) keep their
+  qualities (since NGLess 1.6.2). Before, the qualities were read as an
+  optional field, so `as_reads()` produced reads with empty qualities and
+  `select` wrote such lines back with an empty `QUAL` column followed by the
+  qualities. SAM files produced by mappers always include optional fields and
+  are not affected.
+- The deprecated `strand` argument to `count()` was removed (use `sense`).
 - `import "motus"` and `import "soap"` are rejected (use the [external mOTUs
   module](motus3.md) with `local import`).
 - The values of the `{hash}` auto-comment (and of the `parallel` module's lock

@@ -374,7 +374,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ngless-report-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // A `</script>` in the source must not be able to break out of the inline script block.
-        let script = "ngless \"1.6\"\nwrite(x, ofile=\"</script>\")\n";
+        let script = "ngless \"1.7\"\nwrite(x, ofile=\"</script>\")\n";
         write_report(
             &dir,
             "test.ngl",
@@ -401,7 +401,7 @@ mod tests {
         assert!(dir.join("mappings.tsv").exists());
         // A second run replaces the whole report: nothing from the first run survives.
         std::fs::write(dir.join("index.html"), "SENTINEL").unwrap();
-        let script2 = "ngless \"1.6\"\n";
+        let script2 = "ngless \"1.7\"\n";
         write_report(&dir, "test.ngl", script2, &[], &[], &[fq("b.fq", 1)], &[]).unwrap();
         let html = std::fs::read_to_string(dir.join("index.html")).unwrap();
         assert!(html.contains("const REPORT_DATA = {"));

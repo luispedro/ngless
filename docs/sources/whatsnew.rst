@@ -2,8 +2,17 @@
 What's New (History)
 ====================
 
-Unreleased
-----------
+Version 1.7.0
+-------------
+
+*Not yet released*
+
+**Language version 1.7:** scripts must now declare ``ngless "1.7"``, and
+built-in modules are imported at version ``1.7`` (for example, ``import
+"parallel" version "1.7"``). Several changes in this release can change the
+results of a script (see :doc:`backwards`), so ``ngless "1.6"`` scripts are
+rejected and must be updated. Built-in modules imported at version ``1.6``
+still load, with a deprecation warning.
 
 **Memory and speed:** several code paths that read a whole file into memory now
 stream it instead.

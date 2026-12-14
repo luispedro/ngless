@@ -960,7 +960,7 @@ mod tests {
     #[test]
     fn independent_errors_are_all_reported() {
         let e = error_text(
-            "ngless \"1.6\"\ninput = fastqq(\"x.fq\")\ninput = preprocess(input) using |r|:\n    \
+            "ngless \"1.7\"\ninput = fastqq(\"x.fq\")\ninput = preprocess(input) using |r|:\n    \
              r = substrim(r, min_quality=25)\nwrite(inptu, ofile=\"o.fq\")\n",
         );
         assert!(e.contains("(line 2): Unknown function 'fastqq'"), "{e}");
@@ -974,7 +974,7 @@ mod tests {
 
     #[test]
     fn no_cascading_error_after_a_bad_right_hand_side() {
-        let e = error_text("ngless \"1.6\"\nx = \"a\" + 3\n");
+        let e = error_text("ngless \"1.7\"\nx = \"a\" + 3\n");
         assert_eq!(e.lines().count(), 1, "{e}");
         assert!(e.contains("`\"a\" + 3` adds a value of type String to one of type Integer"));
         assert!(e.contains(".to_string()"), "{e}");
@@ -982,8 +982,8 @@ mod tests {
 
     #[test]
     fn missing_import_is_suggested() {
-        let e = error_text("ngless \"1.6\"\nx = lock1([\"a\"])\n");
-        assert!(e.contains("import \"parallel\" version \"1.6\""), "{e}");
+        let e = error_text("ngless \"1.7\"\nx = lock1([\"a\"])\n");
+        assert!(e.contains("import \"parallel\" version \"1.7\""), "{e}");
     }
 
     fn func_call(name: &str, arg: Expression, args: Vec<(Variable, Expression)>) -> Script {
@@ -998,12 +998,12 @@ mod tests {
 
     #[test]
     fn arithmetic_types() {
-        is_ok_text("ngless '1.6'\nx = 5 - 3\n__assert(x == 2)\n");
-        is_ok_text("ngless '1.6'\nx = 5 - 2.5\n__assert(x == 2.5)\n");
-        is_ok_text("ngless '1.6'\nx = 1.0 + 2.0\n__assert(x == 3.0)\n");
-        is_ok_text("ngless '1.6'\nx = 1.5 * 2\n__assert(x == 3.0)\n");
-        is_error_text("ngless '1.6'\nx = 'a' - 'b'\n");
-        is_error_text("ngless '1.6'\nx = 'a' - 1\n");
+        is_ok_text("ngless '1.7'\nx = 5 - 3\n__assert(x == 2)\n");
+        is_ok_text("ngless '1.7'\nx = 5 - 2.5\n__assert(x == 2.5)\n");
+        is_ok_text("ngless '1.7'\nx = 1.0 + 2.0\n__assert(x == 3.0)\n");
+        is_ok_text("ngless '1.7'\nx = 1.5 * 2\n__assert(x == 3.0)\n");
+        is_error_text("ngless '1.7'\nx = 'a' - 'b'\n");
+        is_error_text("ngless '1.7'\nx = 'a' - 1\n");
     }
 
     /// Mixing integers and doubles yields a double, whichever side the double is on.
@@ -1027,7 +1027,7 @@ mod tests {
     #[test]
     fn deep_operator_chain_type_checks_in_linear_time() {
         let chain = vec!["\"s\""; 40].join(" + ");
-        let text = format!("ngless '1.6'\nx = {chain}\n__assert(x == \"s\")\n");
+        let text = format!("ngless '1.7'\nx = {chain}\n__assert(x == \"s\")\n");
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let script = parse_ngless("test", true, &text).expect("parse failed");

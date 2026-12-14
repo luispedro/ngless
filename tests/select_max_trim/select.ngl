@@ -1,4 +1,4 @@
-ngless "1.6"
+ngless "1.7"
 input = samfile('input.sam')
 selected = select(input) using |mr|:
     mr = mr.filter(max_trim=1)

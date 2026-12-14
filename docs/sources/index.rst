@@ -31,7 +31,7 @@ NGLess
 
 NGLess is best illustrated by an example::
 
-    ngless "1.6"
+    ngless "1.7"
     input = paired('ctrl1.fq', 'ctrl2.fq', singles='ctrl-singles.fq')
     input = preprocess(input) using |read|:
         read = read[5:]
@@ -108,7 +108,7 @@ This is equivalent to the full script:
 
 ::
 
-    ngless "1.6" # <- version declaration, optional on the command line
+    ngless "1.7" # <- version declaration, optional on the command line
     samcontents = samfile("file.sam") # <- load a SAM/BAM file
     reads = as_reads(samcontents) # <- just get the reads (w quality scores)
     write(reads, ofile=STDOUT) # <- write them to STDOUT (default format: FASTQ)
@@ -118,7 +118,7 @@ out a single FQ file. Otherwise, you can always do:
 
 ::
 
-    ngless "1.6"
+    ngless "1.7"
     write(as_reads(samfile("file.sam")),
             ofile="output.fq")
 
@@ -140,7 +140,7 @@ This is equivalent to the full script:
 
 ::
 
-    ngless "1.6" # <- version declaration, optional on the command line
+    ngless "1.7" # <- version declaration, optional on the command line
     samcontents = samfile("file.sam") # <- load a SAM/BAM file
     samcontents = select(samcontents, keep_if=[{mapped}]) # <- select only *mapped* reads
     reads = as_reads(samcontents) # <- just get the reads (w quality scores)

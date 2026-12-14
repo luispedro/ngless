@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 input = fastq('reads.fq')
 deduped = unique(input, max_copies=2)
 write(deduped, ofile='output.fq')

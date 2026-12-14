@@ -8,7 +8,7 @@ Python package management tools:
 
 ```{warning}
 The wrappers in the current release of NGLessPy (0.2.2) generate scripts
-declaring `ngless "0.8"`, which NGLess 1.6 rejects, so they only work with
+declaring `ngless "0.8"`, which NGLess 1.6 and later reject, so they only work with
 NGLess 1.5 or older. Their `--auto-install` flag (and `ngless-install.py`)
 download NGLess 0.8.1 from a server that no longer exists.
 ```

@@ -2,7 +2,7 @@
 
 **Note** NGLessPy is experimental software. It generates an NGLess script
 and runs it with the `ngless` binary, so the version passed to it must be one
-that your NGLess supports (`1.6` for the current version). Its automatic
+that your NGLess supports (`1.7` for the current version). Its automatic
 installation of NGLess (`auto_install=True`, the default in `run()`) downloads
 a very old NGLess release from a server that no longer exists, so install
 NGLess separately (see [install](install.md)) before using NGLessPy.

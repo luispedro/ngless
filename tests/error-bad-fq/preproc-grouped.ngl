@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 split1 = fastq('split1.fq')
 split2 = fastq('split2.fq')
 split = group([split1, split2], name='sample')

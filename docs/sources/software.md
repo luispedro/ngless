@@ -4,7 +4,7 @@ NGLess uses a few other packages to implement specific functionality. As we
 believe in giving appropriate credit, these packages are
 printed in the citation list of any script that uses them.
 
-NGLess 1.6 resolves external tools from environment variables such as
+Since version 1.6, NGLess resolves external tools from environment variables such as
 `NGLESS_BWA_BIN` and `NGLESS_SAMTOOLS_BIN` or, if those are not set, from
 `PATH`. The exact tool version is therefore the one installed in your
 environment. Commonly used tools are:

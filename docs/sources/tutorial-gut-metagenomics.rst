@@ -67,8 +67,8 @@ The rest of this tutorial is an explanation of the steps in this script.
 
 To run ngless, we need write a script. We start with a few imports::
 
-    ngless "1.6"
-    import "parallel" version "1.6"
+    ngless "1.7"
+    import "parallel" version "1.7"
     import "igc" version "0.0"
 
 These will all be used in the tutorial.
@@ -190,8 +190,8 @@ Full script
 
 Here is the full script::
 
-    ngless "1.6"
-    import "parallel" version "1.6"
+    ngless "1.7"
+    import "parallel" version "1.7"
     import "igc" version "0.0"
 
     samples = readlines('igc.demo.short')

@@ -1,2 +1,2 @@
-ngless "1.6"
+ngless "1.7"
 import "soap" version "1.0"

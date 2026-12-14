@@ -1,4 +1,4 @@
-ngless "1.6"
+ngless "1.7"
 
 # A `;` inside a comment used to end the comment, so the rest of the line ran as
 # code. Everything after the semicolons below must stay a comment.

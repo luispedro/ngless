@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 input = paired('sample.fq', 'sample2.fq')
 trim = 3
 input = preprocess(input, keep_singles=False) using |read|:

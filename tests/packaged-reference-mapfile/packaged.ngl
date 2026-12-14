@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 local import "catalog" version "1.0"
 
 mapped = samfile('basic.sam')

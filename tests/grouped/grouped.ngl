@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 one = fastq('sample.fq')
 mapped = map(one,reference='sacCer3')
 write(mapped, ofile='one.sam')

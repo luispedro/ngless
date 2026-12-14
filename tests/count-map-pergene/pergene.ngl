@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 mapped = samfile('pergene.sam')
 
 # Functional-map features are normalized per gene, as MOCAT does: each read counts

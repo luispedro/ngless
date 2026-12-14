@@ -57,7 +57,7 @@ imported with `local import` (a plain `import "motus"` is an error, as it refers
 to the obsolete mOTUs v1 module that is no longer supported):
 
 ```
-ngless "1.6"
+ngless "1.7"
 local import "motus" version "3.1"
 ```
 

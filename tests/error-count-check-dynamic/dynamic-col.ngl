@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 mapped = samfile('basic.sam')
 
 # The functional map is passed through a *variable*, so the validation-phase check

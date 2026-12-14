@@ -1,4 +1,4 @@
-ngless "1.6"
+ngless "1.7"
 
 input = samfile("input.sam")
 filtered = select(input, keep_if=[{mapped}])

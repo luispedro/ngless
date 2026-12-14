@@ -1,4 +1,4 @@
-ngless "1.6"
+ngless "1.7"
 
 # Binary subtraction. This used to mis-parse: `5 - 3` became `5` followed by a
 # separate top-level `-3`.

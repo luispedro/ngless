@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 # `input` is reassigned to the preprocess result, so it is no longer blocked from moving (as a
 # loaded input), and its only use is a movable write: preprocess gets the write's ofile as
 # `__final_output_name` and writes gzip temporaries that the write renames into place.

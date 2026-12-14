@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 mapped = samfile('input.sam')
 
 mapped_filtered_97 = select(mapped) using |mread|:

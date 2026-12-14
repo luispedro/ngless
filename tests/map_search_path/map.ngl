@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 input = paired('sample.1.fq', 'sample.2.fq', singles='sample.singles.fq')
 mapped = map(input, fafile='<references>/ref.fna')
 write(mapped, ofile='output.sam')

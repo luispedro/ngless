@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 local import "cited" version "0.0"
 
 print("done")

@@ -1,4 +1,4 @@
-ngless "1.6"
+ngless "1.7"
 
 # A bare expression in statement position has no effect. It used to reach the
 # interpreter, which reported it as an internal error ("please report this bug");

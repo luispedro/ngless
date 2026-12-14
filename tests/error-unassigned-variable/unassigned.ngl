@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 
 # `x` is only assigned in a branch that is not taken. This is a warning when
 # validating (the branch could be taken) and a script error when running (it

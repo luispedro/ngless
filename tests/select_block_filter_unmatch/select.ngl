@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 mapped = samfile('input.sam')
 mapped_size20 = select(mapped) using |mread|:
     mread = mread.filter(min_match_size=20, action={unmatch})

@@ -1,4 +1,4 @@
-ngless "1.6"
+ngless "1.7"
 import "samtools" version "1.0"
 
 to_sort = samfile('input.bam')

@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 import "example-cmd" version "0.0"
 import "mocat" version "0.6"
 

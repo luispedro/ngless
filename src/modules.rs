@@ -10,9 +10,27 @@ use crate::ast::{FuncName, MethodName, NGLType};
 
 /// The current canonical version for the built-in standard modules (`samtools`/`parallel`/
 /// `mocat`/...). Going forward, internal modules track the ngless language version, so scripts
-/// should `import "<module>" version "1.6"`. Older versions still load (with the latest behaviour)
+/// should `import "<module>" version "1.7"`. Older versions still load (with the latest behaviour)
 /// but the import loop emits a deprecation warning (see `cli::run_script`).
-pub const CURRENT_MODULE_VERSION: &str = "1.6";
+pub const CURRENT_MODULE_VERSION: &str = "1.7";
+
+/// Earlier canonical versions of the built-in standard modules (those of previous language
+/// versions). They load with the same behaviour as [`CURRENT_MODULE_VERSION`] (with a deprecation
+/// warning).
+const PREVIOUS_MODULE_VERSIONS: &[&str] = &["1.6"];
+
+/// Whether `v` is the current canonical module version or an earlier one (see
+/// [`PREVIOUS_MODULE_VERSIONS`]).
+fn is_canonical_module_version(v: &str) -> bool {
+    v == CURRENT_MODULE_VERSION || PREVIOUS_MODULE_VERSIONS.contains(&v)
+}
+
+/// Whether the `parallel` module, imported at version `v`, includes `run_for_all`/
+/// `run_for_all_samples` (and the relaxed `collect` signature): version 1.1 and the canonical
+/// versions do.
+pub fn parallel_includes_for_all(v: &str) -> bool {
+    v == "1.1" || is_canonical_module_version(v)
+}
 
 /// A `major.minor` NGLess language version. Ordering is lexicographic (major, then minor).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,7 +98,7 @@ pub struct MethodInfo {
 
 pub use builders::{builtin_functions, builtin_methods, module_constants, module_functions};
 
-/// The standard modules (imported with `import "<name>" version "1.6"`).
+/// The standard modules (imported with `import "<name>" version "1.7"`).
 pub const STANDARD_MODULES: &[&str] = &["batch", "minimap2", "mocat", "parallel", "samtools"];
 
 /// The standard module that provides the function `fname`, if any: used to suggest the missing
@@ -409,9 +427,11 @@ mod builders {
     pub fn module_functions(name: &str, version: &str) -> Option<Vec<Function>> {
         match (name, version) {
             ("samtools", "0.0") => Some(vec![samtools_sort_function()]),
-            // "1.6" is the current canonical version and maps to the latest behaviour (same as
-            // the historical "1.0"/"0.1"); see `CURRENT_MODULE_VERSION`.
-            ("samtools", "1.0") | ("samtools", "0.1") | ("samtools", "1.6") => {
+            // The canonical versions ("1.7", and the earlier "1.6") map to the latest behaviour
+            // (same as the historical "1.0"/"0.1"); see `CURRENT_MODULE_VERSION`.
+            ("samtools", v)
+                if v == "1.0" || v == "0.1" || super::is_canonical_module_version(v) =>
+            {
                 Some(vec![samtools_sort_function(), samtools_view_function()])
             }
             // The `mocat` module (StandardModules/Mocat.hs) exposes `load_mocat_sample`, a thin
@@ -422,10 +442,8 @@ mod builders {
             ("example", _) => Some(vec![example_function()]),
             // The `parallel` module (StandardModules/Parallel.hs). `run_for_all`/
             // `run_for_all_samples` (and the relaxed `collect` signature) are only available in
-            // version 1.1+; "1.6" (the current canonical version) maps to that latest behaviour.
-            ("parallel", v) => Some(parallel_functions(
-                v == "1.1" || v == super::CURRENT_MODULE_VERSION,
-            )),
+            // version 1.1+; the canonical versions ("1.7", "1.6") map to that latest behaviour.
+            ("parallel", v) => Some(parallel_functions(super::parallel_includes_for_all(v))),
             // The `minimap2` module (StandardModules/Minimap2.hs) exposes no functions; importing
             // it only activates the minimap2 mapper (see `active_mappers` in cli.rs).
             ("minimap2", _) => Some(vec![]),

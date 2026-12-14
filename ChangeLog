@@ -1,4 +1,7 @@
-Unreleased
+Version 1.7.0 (unreleased) by luispedro
+	* Language version 1.7: scripts must declare `ngless "1.7"` (`ngless "1.6"`
+	is rejected) and built-in modules are imported at version "1.7" ("1.6"
+	still loads, with a deprecation warning).
 	* Parse errors give the line and column where parsing failed, what was
 	expected there, and the offending source line with a caret (they used
 	to show only Rust debug output, such as `Some(Indent(6))`, located at

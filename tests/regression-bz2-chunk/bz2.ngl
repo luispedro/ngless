@@ -1,4 +1,4 @@
-ngless "1.6"
+ngless "1.7"
 
 write(fastq('sample-multichunk-bzip2.fq.bz2'),
         ofile='output.fq')

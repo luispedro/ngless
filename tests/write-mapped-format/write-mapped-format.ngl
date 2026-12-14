@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 
 # An explicit `format` argument overrides the format inferred from the filename
 # extension (parity with the Haskell implementation).

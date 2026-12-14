@@ -27,7 +27,7 @@ as described there, so that they are loaded as paired-end reads.
 
 To run ngless, we need write a script. We start with a few imports::
 
-    ngless "1.6"
+    ngless "1.7"
 
 
 3. Preprocessing
@@ -59,7 +59,7 @@ Full script
 
 ::
 
-    ngless "1.6"
+    ngless "1.7"
 
     sample = 'SAMEA2621155.sampled'
     input = load_fastq_directory(sample)

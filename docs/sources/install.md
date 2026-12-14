@@ -28,7 +28,7 @@ repository](https://github.com/ngless-toolkit/ngless/blob/main/pixi_install_ngle
     version = "0.1.0"
 
     [dependencies]
-    ngless = ">=1.6.0,<2"
+    ngless = ">=1.7.0,<2"
 
 Then, from that directory, install and run it with:
 

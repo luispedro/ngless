@@ -14,7 +14,7 @@ use crate::output::{self, ColorSetting, Verbosity};
 /// The single language version this build implements. NGLess is now Rust-only and supports
 /// exactly one language version; there is no longer a range of accepted versions or a separate
 /// "effective" version. A script must declare exactly this version; anything else is a hard error.
-const LANGUAGE_VERSION: NGLVersion = NGLVersion { major: 1, minor: 6 };
+const LANGUAGE_VERSION: NGLVersion = NGLVersion { major: 1, minor: 7 };
 
 #[derive(Default)]
 struct RunOpts {
@@ -976,8 +976,8 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
         crate::transform::wrap_print(&mut script.body).map_err(NgError::script)?;
     }
 
-    // Version gate. This build implements a single language version (`LANGUAGE_VERSION`, "1.6").
-    // A script must declare exactly that version; anything else (including the older "1.5") is a
+    // Version gate. This build implements a single language version (`LANGUAGE_VERSION`, "1.7").
+    // A script must declare exactly that version; anything else (including the older "1.6") is a
     // hard error. An inline script without a version declaration defaults to the current version;
     // a file always has a header (required when parsing).
     let version = match &script.header {
@@ -990,9 +990,11 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
             })?;
             if declared != LANGUAGE_VERSION {
                 return Err(NgError::script(format!(
-                    "Script declares ngless version \"{}\", but this build implements only ngless \"1.6\".\n\
-                     Update the version statement, or install a matching ngless build.",
-                    header.version
+                    "Script declares ngless version \"{}\", but this build implements only ngless \"{}.{}\".\n\
+                     Update the version statement (see the list of language changes at \
+                     https://ngless.readthedocs.io/en/latest/backwards.html), or install a matching \
+                     ngless build.",
+                    header.version, LANGUAGE_VERSION.major, LANGUAGE_VERSION.minor
                 )));
             }
             LANGUAGE_VERSION
@@ -1065,7 +1067,7 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
         }
         match crate::modules::module_functions(m.name(), m.version()) {
             Some(fs) => {
-                // Internal/standard modules now track the ngless version: "1.6" is the canonical
+                // Internal/standard modules now track the ngless version: "1.7" is the canonical
                 // version. Older versions still load (with the latest behaviour) but are deprecated.
                 if m.version() != crate::modules::CURRENT_MODULE_VERSION {
                     output::warn(
@@ -1199,8 +1201,7 @@ fn run_script(opts: &RunOpts) -> NgResult<i32> {
     // The parallel module contributes its own transform (`run_for_all`/`set_parallel_tag`/lock
     // hash). It runs after `add_output_hash`, mirroring Haskell's pre-transforms-then-module order.
     if let Some(parallel) = modules.iter().find(|m| m.name() == "parallel") {
-        let include_for_all = parallel.version() == "1.1"
-            || parallel.version() == crate::modules::CURRENT_MODULE_VERSION;
+        let include_for_all = crate::modules::parallel_includes_for_all(parallel.version());
         crate::transform::parallel_transform(&mut typed.body, include_for_all)
             .map_err(NgError::script)?;
     }

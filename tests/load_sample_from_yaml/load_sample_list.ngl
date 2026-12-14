@@ -1,4 +1,4 @@
-ngless "1.6"
+ngless "1.7"
 
 input = load_sample_from_yaml('list.yaml', sample='sample')
 

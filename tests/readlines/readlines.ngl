@@ -1,4 +1,4 @@
-ngless "1.6"
+ngless "1.7"
 
 input = readlines('input.txt')
 print(input[0])

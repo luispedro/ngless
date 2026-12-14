@@ -1,5 +1,5 @@
-ngless "1.6"
-import "parallel" version "1.6"
+ngless "1.7"
+import "parallel" version "1.7"
 
 # 'a/b' and 'a_b' would share a lock file name: this must be an error, not a
 # silently skipped sample

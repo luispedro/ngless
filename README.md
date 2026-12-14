@@ -24,7 +24,7 @@ If you are using NGLess, please cite:
 
 ## Example
 
-    ngless "1.6"
+    ngless "1.7"
     input = paired('ctrl1.fq', 'ctrl2.fq', singles='ctrl-singles.fq')
     input = preprocess(input) using |read|:
         read = read[5:]
@@ -67,7 +67,7 @@ so they are pulled in automatically. The
 a ready-to-use example:
 
     [dependencies]
-    ngless = ">=1.6.0,<2"
+    ngless = ">=1.7.0,<2"
 
 pixi only reads a manifest named exactly `pixi.toml`, so copy the example into a
 fresh directory under that name:
@@ -128,8 +128,8 @@ implementation was removed at the 1.6 release. The Rust sources live at the repo
 (`Cargo.toml`, `src/`). See [`rust-migration.md`](rust-migration.md) for the current status and
 known gaps.
 
-This build supports a single language version: scripts must declare `ngless "1.6"` (any other
-version, including `"1.5"`, is an error).
+This build supports a single language version: scripts must declare `ngless "1.7"` (any other
+version, including `"1.6"`, is an error).
 
 ### Build & test
 
@@ -154,7 +154,7 @@ external tools on `$PATH`; `pixi run --environment default` provides the pinned 
 - [Frequently Asked Questions (FAQ)](https://ngless.readthedocs.io/en/latest/faq.html)
 - [ngless mailing list](https://groups.google.com/forum/#!forum/ngless)
 - [What's new log](https://ngless.readthedocs.io/en/latest/whatsnew.html)
-- [NGless 1.6.2 Release Documentation](https://ngless.readthedocs.io/en/latest/whatsnew.html#version-1-6-2)
+- [NGless 1.7.0 Release Documentation](https://ngless.readthedocs.io/en/latest/whatsnew.html#version-1-7-0)
 
 ## Authors
 

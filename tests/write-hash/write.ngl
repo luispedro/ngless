@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 
 counts = count(samfile('seq1_2.sam.bz2'),
                 features=['seqname'],

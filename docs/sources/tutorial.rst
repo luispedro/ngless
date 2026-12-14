@@ -28,7 +28,7 @@ first step will allow you to perform quality control.
 
 ::
 
-    ngless "1.6"
+    ngless "1.7"
 
     /* load the data set */
     input = fastq('SRR867735.fastq.gz')

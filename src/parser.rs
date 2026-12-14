@@ -180,7 +180,7 @@ fn missing_header_error(p: &Parser, fname: &str, input: &str) -> NgError {
     let (line, col) = first.map(|t| (t.line, t.col)).unwrap_or((1, 1));
     NgError::script(format!(
         "Parsing error on '{fname}' (line {line}, column {col}): {detail}{}\n\nA script must \
-         start with a version declaration, such as:\n\n    ngless \"1.6\"",
+         start with a version declaration, such as:\n\n    ngless \"1.7\"",
         source_excerpt(input, line, col)
     ))
 }
@@ -1698,13 +1698,13 @@ mod tests {
     #[test]
     fn parse_errors_give_the_position_of_the_mistake() {
         // A missing ':' is reported where it was expected, not at the start of the statement.
-        let e = parse_error("ngless \"1.6\"\nx = preprocess(y) using |r|\n    r = r\n");
+        let e = parse_error("ngless \"1.7\"\nx = preprocess(y) using |r|\n    r = r\n");
         assert!(
             e.contains("(line 2, column 28): unexpected end of line (expected ':')"),
             "{e}"
         );
         // An unclosed parenthesis is reported at the token that follows it.
-        let e = parse_error("ngless \"1.6\"\nx = fastq(\"a.fq\"\nwrite(x, ofile=\"o.fq\")\n");
+        let e = parse_error("ngless \"1.7\"\nx = fastq(\"a.fq\"\nwrite(x, ofile=\"o.fq\")\n");
         assert!(e.contains("(line 3, column 1): unexpected 'write'"), "{e}");
         // No Rust debug output.
         assert!(!e.contains("Some("), "{e}");
@@ -1714,13 +1714,13 @@ mod tests {
 
     #[test]
     fn parse_errors_give_hints_for_common_mistakes() {
-        let e = parse_error("ngless \"1.6\"\nif 1 = 2:\n    x = 1\n");
+        let e = parse_error("ngless \"1.7\"\nif 1 = 2:\n    x = 1\n");
         assert!(e.contains("use `==`"), "{e}");
-        let e = parse_error("ngless \"1.6\"\nif 1 == 2:\n    x = 1\nelif 2 == 3:\n    x = 2\n");
+        let e = parse_error("ngless \"1.7\"\nif 1 == 2:\n    x = 1\nelif 2 == 3:\n    x = 2\n");
         assert!(e.contains("no `elif`"), "{e}");
-        let e = parse_error("ngless \"1.6\"\nARGV = 1\n");
+        let e = parse_error("ngless \"1.7\"\nARGV = 1\n");
         assert!(e.contains("`ARGV` is a built-in constant"), "{e}");
-        let e = parse_error("ngless \"1.6\"\nif True:\n    x = 1\n      y = 2\n");
+        let e = parse_error("ngless \"1.7\"\nif True:\n    x = 1\n      y = 2\n");
         assert!(
             e.contains("(line 4, column 1): unexpected indentation (6 spaces)"),
             "{e}"
@@ -1731,7 +1731,7 @@ mod tests {
     fn missing_or_malformed_version_header() {
         let e = parse_error("x = 1\n");
         assert!(e.contains("test.ngl' (line 1, column 1)"), "{e}");
-        assert!(e.contains("ngless \"1.6\""), "{e}");
+        assert!(e.contains("ngless \"1.7\""), "{e}");
         let e = parse_error("ngless 1.6\nx = 1\n");
         assert!(e.contains("the version must be a quoted string"), "{e}");
     }
@@ -1739,7 +1739,7 @@ mod tests {
     #[test]
     fn unindented_block_body_still_parses() {
         // Accepted (with a warning) for backwards compatibility.
-        let src = "ngless \"1.6\"\nx = preprocess(y) using |r|:\n    if len(r) < 5:\n    discard\n";
+        let src = "ngless \"1.7\"\nx = preprocess(y) using |r|:\n    if len(r) < 5:\n    discard\n";
         assert!(parse_ngless("test", true, src).is_ok());
     }
 }

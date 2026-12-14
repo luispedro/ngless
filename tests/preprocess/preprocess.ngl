@@ -1,4 +1,4 @@
-ngless '1.6'
+ngless '1.7'
 input = fastq('sample.fq')
 trim = 3
 input = preprocess(input) using |read|:

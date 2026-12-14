@@ -27,7 +27,7 @@ a result exactly, you also need to keep track of the following:
   from your environment (see [the list of software used](software.md)), so the
   version that is used is the one installed there. Using a pinned environment
   (for example, with conda/bioconda or pixi) is recommended.
-- **The NGLess release.** The `ngless "1.6"` header pins the language version,
+- **The NGLess release.** The `ngless "1.7"` header pins the language version,
   but not the exact NGLess release. Bug fixes in patch releases can change
   results (for example, operator precedence was corrected in 1.6.1; see
   [backwards compatibility](backwards.md), which lists every such change).
@@ -41,7 +41,7 @@ The `write()` function call supports the argument `auto_comments` which will
 add (as comments) meta information to the output. In particular, you can use
 the `{script}` auto comment to add the script to your output. For example:
 
-    ngless '1.6'
+    ngless '1.7'
     mapped = samfile('input.bam')
 
     counted = count(mapped, features=['seqname'])

@@ -21,7 +21,7 @@ Use in place of a filename to write to standard output
 
 For example:
 
-    ngless '1.6'
+    ngless '1.7'
 
     input = samfile(STDIN)
     input = select(input) using |mr|:
