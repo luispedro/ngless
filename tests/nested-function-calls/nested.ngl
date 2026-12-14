@@ -1,0 +1,13 @@
+ngless "1.7"
+# Calls such as fastq() nested inside other expressions used to pass
+# validation and then fail with "not implemented in this build yet".
+input = preprocess(fastq('input.fq')) using |read|:
+    read = substrim(read, min_quality=20)
+    if len(read) < 4:
+        discard
+write(input, ofile='output.preprocessed.fq')
+
+println(fastq('input.fq').name())
+write(mapstats([samfile('input.sam')][0]), ofile=STDOUT)
+if fastq('input.fq').name() == 'input.fq':
+    println("condition")

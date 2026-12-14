@@ -922,7 +922,7 @@ impl Interpreter {
                 Ok(())
             }
             Expression::Condition(c, t_branch, f_branch) => {
-                let cond = self.interpret_expr(c)?;
+                let cond = self.interpret_top_value(c)?;
                 match cond {
                     NGLessObject::Bool(true) => self.interpret_top(t_branch),
                     NGLessObject::Bool(false) => self.interpret_top(f_branch),
@@ -943,7 +943,10 @@ impl Interpreter {
         }
     }
 
-    /// Evaluate an expression that may be a (possibly side-effecting) function call.
+    /// Evaluate an expression outside a block. Unlike [`interpret_expr`](Self::interpret_expr),
+    /// which only handles pure functions, this also runs the (side-effecting) function calls
+    /// nested anywhere in the expression: in a list, as an operand, as the object of a method
+    /// call (`fastq('a.fq').name()`) or as an indexed value (`[samfile('a.sam')][0]`).
     fn interpret_top_value(&mut self, e: &Expression) -> NgResult<NGLessObject> {
         match e {
             Expression::FunctionCall(f, expr, args, block) => {
@@ -955,6 +958,31 @@ impl Interpreter {
                     out.push(self.interpret_top_value(e)?);
                 }
                 Ok(NGLessObject::List(out))
+            }
+            Expression::UnaryOp(op, v) => {
+                let v = self.interpret_top_value(v)?;
+                eval_unary(*op, &v)
+            }
+            Expression::BinaryOp(op, a, b) => {
+                let a = self.interpret_top_value(a)?;
+                let b = self.interpret_top_value(b)?;
+                eval_binary(*op, &a, &b)
+            }
+            Expression::IndexExpression(expr, ix) => {
+                let v = self.interpret_top_value(expr)?;
+                self.eval_indexed(&v, expr, ix, None)
+            }
+            Expression::MethodCall(met, self_e, arg, args) => {
+                let self_v = self.interpret_top_value(self_e)?;
+                let arg_v = match arg {
+                    Some(a) => Some(self.interpret_top_value(a)?),
+                    None => None,
+                };
+                let mut argvs = Vec::new();
+                for (Variable(v), e) in args {
+                    argvs.push((v.clone(), self.interpret_top_value(e)?));
+                }
+                execute_method(met, &self_v, arg_v.as_ref(), &argvs)
             }
             _ => self.interpret_expr(e),
         }
@@ -1014,18 +1042,7 @@ impl Interpreter {
             }
             Expression::IndexExpression(expr, ix) => {
                 let v = self.eval(expr, overlay)?;
-                let indices = self.interpret_index(ix, overlay)?;
-                eval_index(&v, &indices, crate::values::indexed_name(expr)).map_err(|e| {
-                    if let (NGLessObject::List(_), IndexValue::One(_)) = (&v, &indices) {
-                        let lno = self.cur_lno.load(Ordering::Relaxed);
-                        NgError::script(format!(
-                            "Index access on line {lno} is invalid.\n{}",
-                            e.message
-                        ))
-                    } else {
-                        e
-                    }
-                })
+                self.eval_indexed(&v, expr, ix, overlay)
             }
             Expression::ListExpression(es) => {
                 let mut out = Vec::with_capacity(es.len());
@@ -1066,6 +1083,28 @@ impl Interpreter {
         self.eval(e, None)
     }
 
+    /// Index `v`, the value of `expr`, with `ix` (`expr[ix]`).
+    fn eval_indexed(
+        &self,
+        v: &NGLessObject,
+        expr: &Expression,
+        ix: &Index,
+        overlay: Option<(&str, &NGLessObject)>,
+    ) -> NgResult<NGLessObject> {
+        let indices = self.interpret_index(ix, overlay)?;
+        eval_index(v, &indices, crate::values::indexed_name(expr)).map_err(|e| {
+            if let (NGLessObject::List(_), IndexValue::One(_)) = (v, &indices) {
+                let lno = self.cur_lno.load(Ordering::Relaxed);
+                NgError::script(format!(
+                    "Index access on line {lno} is invalid.\n{}",
+                    e.message
+                ))
+            } else {
+                e
+            }
+        })
+    }
+
     fn interpret_index(
         &self,
         ix: &Index,
@@ -1097,7 +1136,8 @@ impl Interpreter {
         if f.0 == "preprocess" {
             return match block {
                 Some(b) => {
-                    let readset = self.interpret_expr(expr)?;
+                    // Not `interpret_expr`: the input may be a call such as `fastq(...)`.
+                    let readset = self.interpret_top_value(expr)?;
                     // `__input_qc=True` (set by `qcInPreprocess`) tells preprocess to compute the
                     // per-input-file QC statistics that the loader deferred.
                     let input_qc = args.iter().any(|(Variable(k), v)| {
@@ -1109,7 +1149,7 @@ impl Interpreter {
                         .iter()
                         .find(|(Variable(k), _)| k == "keep_singles")
                     {
-                        Some((_, e)) => match self.interpret_expr(e)? {
+                        Some((_, e)) => match self.interpret_top_value(e)? {
                             NGLessObject::Bool(v) => v,
                             other => {
                                 return Err(NgError::script(format!(
@@ -1126,7 +1166,7 @@ impl Interpreter {
                     let final_ofile = args
                         .iter()
                         .find(|(Variable(k), _)| k == "__final_output_name")
-                        .and_then(|(_, e)| match self.interpret_expr(e) {
+                        .and_then(|(_, e)| match self.interpret_top_value(e) {
                             Ok(NGLessObject::String(s)) => Some(s),
                             _ => None,
                         });
@@ -1145,7 +1185,7 @@ impl Interpreter {
             let expr_v = self.interpret_top_value(expr)?;
             let mut argvs = Vec::new();
             for (Variable(v), e) in args {
-                argvs.push((v.clone(), self.interpret_expr(e)?));
+                argvs.push((v.clone(), self.interpret_top_value(e)?));
             }
             return match block {
                 Some(b) => self.execute_select_block(&expr_v, &argvs, b),
@@ -1161,7 +1201,7 @@ impl Interpreter {
         let expr_v = self.interpret_top_value(expr)?;
         let mut argvs = Vec::new();
         for (Variable(v), e) in args {
-            argvs.push((v.clone(), self.interpret_expr(e)?));
+            argvs.push((v.clone(), self.interpret_top_value(e)?));
         }
         // Functions that touch the filesystem need interpreter state (the temp dir);
         // the rest are pure and handled by the free `execute_function`.

@@ -1,0 +1,6 @@
+input.fq
+	input.sam
+total	30
+aligned	30
+unique	17
+condition

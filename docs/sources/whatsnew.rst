@@ -185,6 +185,11 @@ processing). See :doc:`backwards`.
   anything written to standard output before (for example, by ``println``,
   or by the commands before ``ngless`` in ``{ ...; } > file``) was lost.
   Writing to a pipe was not affected.
+* Function calls such as ``fastq(...)`` can be nested in other expressions,
+  for example ``input = preprocess(fastq('reads.fq')) using |read|: ...`` or
+  ``fastq('reads.fq').name()``. Before, these scripts were accepted by ``ngless
+  -n``, but failed when run, with a message saying that the function was not
+  implemented.
 * Parsing no longer takes exponential time with nested brackets or parentheses
   (a line with 20 nested ``[`` used to take minutes), and a script with very
   deeply nested expressions (thousands of levels) is an error instead of

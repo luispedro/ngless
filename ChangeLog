@@ -240,6 +240,12 @@ Version 1.7.0 (unreleased) by luispedro
 	that standard output is redirected to: `ngless -pe ... >> file`
 	overwrote `file`, and output printed before was lost (or overwritten,
 	leaving NUL bytes) when standard output was a file.
+	* Function calls such as `fastq(...)` or `samfile(...)` work when nested
+	in other expressions: as the input of `preprocess`, in a method call
+	(`fastq('a.fq').name()`), an index (`[samfile('a.sam')][0]`), an
+	operator, a condition or a keyword argument. Before, such scripts passed
+	validation (`ngless -n`) and then failed with "Interpretation of
+	function `fastq` is not implemented in this build yet".
 
 Version 1.6.2 2026-12-08 by luispedro
 
